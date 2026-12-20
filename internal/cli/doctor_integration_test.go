@@ -156,9 +156,9 @@ func TestCheckAntigravityHooksFlagsMissingAndDisabled(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	detected, findings, err := checkAntigravityHooks(path, false)
+	detected, findings, err := inspectAntigravityHooksFile(path)
 	if err != nil {
-		t.Fatalf("checkAntigravityHooks: %v", err)
+		t.Fatalf("inspectAntigravityHooksFile: %v", err)
 	}
 	if !detected {
 		t.Fatal("expected acm hook block to be detected")
@@ -167,6 +167,66 @@ func TestCheckAntigravityHooksFlagsMissingAndDisabled(t *testing.T) {
 		if !containsFinding(findings, want) {
 			t.Fatalf("findings %+v missing %q", findings, want)
 		}
+	}
+}
+
+func TestDoctorAntigravityProjectHooksSucceedWithoutGlobalConfig(t *testing.T) {
+	home := t.TempDir()
+	binDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "acm"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	projectRoot := t.TempDir()
+	agentsDir := filepath.Join(projectRoot, ".agents")
+	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := `{"acm":{"PreInvocation":[{"type":"command","command":"acm hook --agent antigravity --event PreInvocation"}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"acm hook --agent antigravity --event PostToolUse"}]}],"Stop":[{"type":"command","command":"acm hook --agent antigravity --event Stop"}]}}`
+	if err := os.WriteFile(filepath.Join(agentsDir, "hooks.json"), []byte(hooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(projectRoot, ".acm", "acm.db")
+	payload := `{"agent":"antigravity","session_id":"ag-proj","messages":[{"role":"user","content":"hello","external_id":"antigravity:step:1:input:0"},{"role":"assistant","content":"hi","external_id":"antigravity:step:2"}]}`
+	runACM(t, dbPath, payload, "ingest")
+
+	root := newRootCmd()
+	var output bytes.Buffer
+	root.SetOut(&output)
+	root.SetErr(&output)
+	root.SetArgs([]string{"--db", dbPath, "doctor"})
+	if err := root.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("doctor failed with valid project-level Antigravity hooks: %v\n%s", err, output.String())
+	}
+	if !strings.Contains(output.String(), "antigravity:") {
+		t.Fatalf("doctor output missing antigravity summary:\n%s", output.String())
+	}
+}
+
+func TestDoctorAntigravityReportsMissingHooksWhenNeitherProjectNorGlobalExists(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	projectRoot := t.TempDir()
+	dbPath := filepath.Join(projectRoot, ".acm", "acm.db")
+	payload := `{"agent":"antigravity","session_id":"ag-missing","messages":[{"role":"user","content":"hello","external_id":"antigravity:step:1:input:0"},{"role":"assistant","content":"hi","external_id":"antigravity:step:2"}]}`
+	runACM(t, dbPath, payload, "ingest")
+
+	root := newRootCmd()
+	var output bytes.Buffer
+	root.SetOut(&output)
+	root.SetErr(&output)
+	root.SetArgs([]string{"--db", dbPath, "doctor"})
+	if err := root.ExecuteContext(context.Background()); err == nil {
+		t.Fatalf("doctor succeeded despite missing both project and global Antigravity hooks:\n%s", output.String())
+	}
+	if !strings.Contains(output.String(), ".agents/hooks.json or ~/.gemini/config/hooks.json") {
+		t.Fatalf("doctor output missing expected hook locations:\n%s", output.String())
 	}
 }
 

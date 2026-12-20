@@ -38,7 +38,7 @@ type integrationReport struct {
 	Findings            []string
 }
 
-func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, home string) (integrationReport, error) {
+func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, projectRoot, home string) (integrationReport, error) {
 	report, err := checkCodexFiles(home)
 	if err != nil {
 		return report, err
@@ -47,7 +47,7 @@ func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, home strin
 	if err := checkCodexConversations(ctx, sq, &report); err != nil {
 		return report, err
 	}
-	if err := checkAntigravityIntegration(ctx, sq, home, &report); err != nil {
+	if err := checkAntigravityIntegration(ctx, sq, projectRoot, home, &report); err != nil {
 		return report, err
 	}
 	return report, nil
@@ -75,13 +75,12 @@ func checkCodexConversations(ctx context.Context, sq *store.SQLite, report *inte
 	return nil
 }
 
-func checkAntigravityIntegration(ctx context.Context, sq *store.SQLite, home string, report *integrationReport) error {
+func checkAntigravityIntegration(ctx context.Context, sq *store.SQLite, projectRoot, home string, report *integrationReport) error {
 	counts, err := sq.ConversationRoleCounts(ctx, core.AgentAntigravity, maxDoctorConversations)
 	if err != nil {
 		return err
 	}
-	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
-	detected, hookFindings, err := checkAntigravityHooks(hooksPath, len(counts) > 0)
+	detected, hookFindings, err := checkAntigravityHookLocations(projectRoot, home, len(counts) > 0)
 	if err != nil || !detected {
 		return err
 	}
@@ -94,6 +93,41 @@ func checkAntigravityIntegration(ctx context.Context, sq *store.SQLite, home str
 	}
 	recordAntigravityRoleGaps(counts, report)
 	return nil
+}
+
+func checkAntigravityHookLocations(projectRoot, home string, hasConversations bool) (bool, []string, error) {
+	paths := antigravityHookPaths(projectRoot, home)
+	var findings []string
+	foundACMBlock := false
+	for _, path := range paths {
+		hasACM, pathFindings, err := inspectAntigravityHooksFile(path)
+		if err != nil {
+			return false, nil, err
+		}
+		if hasACM {
+			foundACMBlock = true
+			findings = append(findings, pathFindings...)
+		}
+	}
+	if foundACMBlock {
+		return true, findings, nil
+	}
+	if !hasConversations {
+		return false, nil, nil
+	}
+	return true, []string{`Antigravity hooks.json (.agents/hooks.json or ~/.gemini/config/hooks.json) is missing the top-level "acm" hook block`}, nil
+}
+
+func antigravityHookPaths(projectRoot, home string) []string {
+	globalPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if projectRoot == "" {
+		return []string{globalPath}
+	}
+	projectPath := filepath.Join(projectRoot, ".agents", "hooks.json")
+	if filepath.Clean(projectPath) == filepath.Clean(globalPath) {
+		return []string{globalPath}
+	}
+	return []string{projectPath, globalPath}
 }
 
 func recordAntigravityRoleGaps(counts []core.ConversationRoleCounts, report *integrationReport) {
@@ -128,31 +162,25 @@ type antigravityHookBlock struct {
 	} `json:"Stop"`
 }
 
-func checkAntigravityHooks(path string, hasConversations bool) (bool, []string, error) {
+func inspectAntigravityHooksFile(path string) (bool, []string, error) {
 	content, err := readBoundedConfig(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if !hasConversations {
-			return false, nil, nil
-		}
-		return true, []string{"Antigravity hooks.json is missing ACM hooks"}, nil
+		return false, nil, nil
 	}
 	if err != nil {
 		return false, nil, err
 	}
 	var root map[string]json.RawMessage
 	if err = json.Unmarshal(content, &root); err != nil {
-		return false, nil, fmt.Errorf("doctor: parse Antigravity hooks: %w", err)
+		return false, nil, fmt.Errorf("doctor: parse Antigravity hooks %s: %w", path, err)
 	}
 	rawACM, hasACM := root["acm"]
 	if !hasACM {
-		if !hasConversations {
-			return false, nil, nil
-		}
-		return true, []string{"Antigravity hooks.json is missing the top-level \"acm\" hook block"}, nil
+		return false, nil, nil
 	}
 	var block antigravityHookBlock
 	if err = json.Unmarshal(rawACM, &block); err != nil {
-		return true, nil, fmt.Errorf("doctor: parse Antigravity acm hook block: %w", err)
+		return true, nil, fmt.Errorf("doctor: parse Antigravity acm hook block in %s: %w", path, err)
 	}
 	return true, antigravityHookFindings(block), nil
 }

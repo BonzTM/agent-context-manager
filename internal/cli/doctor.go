@@ -44,7 +44,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("doctor: resolve home: %w", err)
 			}
-			integration, err := checkIntegrations(ctx, sq, a.cfg.DBPath, home)
+			integration, err := checkIntegrations(ctx, sq, a.cfg.DBPath, a.cfg.ProjectRoot, home)
 			if err != nil {
 				return err
 			}
