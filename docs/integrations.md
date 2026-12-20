@@ -40,6 +40,7 @@ What it installs per agent:
 | Claude Code | `~/.claude/settings.json` — `UserPromptSubmit`+`PostToolUse`+`Stop` hooks + `Bash(acm:*)` permission | `~/.claude/CLAUDE.md` |
 | Codex | `~/.codex/hooks.json` — `UserPromptSubmit`+`PostToolUse`+`Stop` hooks; `~/.codex/config.toml` — `notify` (assistant-turn capture) | `~/.codex/AGENTS.md` |
 | OpenCode | `~/.config/opencode/plugins/acm/server.ts` — the plugin (OpenCode 2.x), auto-loaded (no `opencode.json` edit) | `~/.config/opencode/AGENTS.md` |
+| Antigravity | `~/.gemini/config/hooks.json` — named `"acm"` block with `PreInvocation`+`PostToolUse`+`Stop` hooks | `~/.gemini/AGENTS.md` |
 
 Notes:
 
@@ -153,6 +154,46 @@ Generated context is marked with an `acmContext` metadata field and a reserved
 policy reject those markers before persistence, preventing transformed context
 from feeding back into the lossless store. Messages intentionally beginning
 with either reserved marker are therefore excluded from capture.
+
+---
+
+## Antigravity
+
+Antigravity loads lifecycle hooks from `~/.gemini/config/hooks.json` (global) or
+`<repo>/.agents/hooks.json` (project), where each top-level key is a named hook
+block (`"acm"`). `PreInvocation` and `Stop` use flat command arrays;
+`PostToolUse` uses a grouped matcher block (`"matcher": "*"`).
+
+`acm init antigravity --global` merges the `"acm"` block into
+`~/.gemini/config/hooks.json` (preserving sibling hooks such as Hindsight) and
+updates `~/.gemini/AGENTS.md` (following symlinks to a canonical `AGENTS.md`).
+`acm init antigravity` writes project snippets (`hooks.snippet.json` and
+`AGENTS.acm.md`) under `<project>/.acm/init/antigravity/`.
+
+Antigravity-specific details handled automatically by `acm hook --agent antigravity`:
+
+- **Workspace DB resolution.** Antigravity runs global hooks with
+  `~/.gemini/config/` as process CWD rather than the workspace directory. `acm`
+  resolves the project `.acm/` store from the hook payload's `workspacePaths[0]`
+  (falling back to `cwd`) unless `--db`, `ACM_DB`, or `CLAUDE_PROJECT_DIR` is
+  set.
+- **Per-turn debounce.** Antigravity has no `UserPromptSubmit` event;
+  `PreInvocation` fires before every model call within a turn. `acm` gates user
+  prompt capture and recall injection on `invocationNum == 0` and immediately
+  returns `{}` on subsequent mid-turn invocations without opening the database.
+- **Strict protojson stdout.** On `PreInvocation` recall hits, `acm` emits
+  `{"injectSteps":[{"systemMessage":{"systemMessage":"<acm-recall>..."}}]}`; on
+  all other hook exits it emits `{}` so Antigravity's strict protojson parser
+  never logs a parse error.
+- **Full transcript reconciliation.** Antigravity's `PostToolUse` payload
+  includes tool arguments and errors (`toolCall`, `error`) without tool stdout.
+  On `Stop`, `acm` prefers the sibling `transcript_full.jsonl` over compact
+  `transcript.jsonl` (which truncates long responses around 4 KB) so assistant
+  turns are captured losslessly and idempotently by step index.
+
+`acm doctor` checks `~/.gemini/config/hooks.json` whenever an `"acm"` hook block
+or Antigravity conversations are present, verifying all three hooks, `acm` on
+`PATH`, and assistant-capture role gaps.
 
 ---
 

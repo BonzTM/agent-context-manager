@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,23 +25,38 @@ const (
 )
 
 type integrationReport struct {
-	CodexDetected bool
-	Executable    string
-	LatestCapture time.Time
-	RoleGaps      []string
-	RoleGapCount  int
-	Findings      []string
+	CodexDetected       bool
+	Executable          string
+	LatestCapture       time.Time
+	RoleGaps            []string
+	RoleGapCount        int
+	AntigravityDetected bool
+	AntigravityExec     string
+	AntigravityLatest   time.Time
+	AntigravityRoleGaps []string
+	AntigravityGapCount int
+	Findings            []string
 }
 
-func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, home string) (integrationReport, error) {
+func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, projectRoot, home string) (integrationReport, error) {
 	report, err := checkCodexFiles(home)
 	if err != nil {
 		return report, err
 	}
 	report.Findings = append(report.Findings, permissionFindings(dbPath)...)
+	if err := checkCodexConversations(ctx, sq, &report); err != nil {
+		return report, err
+	}
+	if err := checkAntigravityIntegration(ctx, sq, projectRoot, home, &report); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+func checkCodexConversations(ctx context.Context, sq *store.SQLite, report *integrationReport) error {
 	counts, err := sq.ConversationRoleCounts(ctx, core.AgentCodex, maxDoctorConversations)
 	if err != nil {
-		return report, err
+		return err
 	}
 	for _, count := range counts {
 		if count.UpdatedAt.After(report.LatestCapture) {
@@ -56,7 +72,146 @@ func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, home strin
 	if report.RoleGapCount > 0 {
 		report.Findings = append(report.Findings, fmt.Sprintf("%d Codex conversation(s) have prompts but no assistant capture", report.RoleGapCount))
 	}
-	return report, nil
+	return nil
+}
+
+func checkAntigravityIntegration(ctx context.Context, sq *store.SQLite, projectRoot, home string, report *integrationReport) error {
+	counts, err := sq.ConversationRoleCounts(ctx, core.AgentAntigravity, maxDoctorConversations)
+	if err != nil {
+		return err
+	}
+	detected, hookFindings, err := checkAntigravityHookLocations(projectRoot, home, len(counts) > 0)
+	if err != nil || !detected {
+		return err
+	}
+	report.AntigravityDetected = true
+	report.Findings = append(report.Findings, hookFindings...)
+	if execPath, lookErr := exec.LookPath("acm"); lookErr == nil {
+		report.AntigravityExec = execPath
+	} else {
+		report.Findings = append(report.Findings, `Antigravity hook executable "acm" is not resolvable on PATH`)
+	}
+	recordAntigravityRoleGaps(counts, report)
+	return nil
+}
+
+func checkAntigravityHookLocations(projectRoot, home string, hasConversations bool) (bool, []string, error) {
+	paths := antigravityHookPaths(projectRoot, home)
+	var findings []string
+	foundACMBlock := false
+	for _, path := range paths {
+		hasACM, pathFindings, err := inspectAntigravityHooksFile(path)
+		if err != nil {
+			return false, nil, err
+		}
+		if hasACM {
+			foundACMBlock = true
+			findings = append(findings, pathFindings...)
+		}
+	}
+	if foundACMBlock {
+		return true, findings, nil
+	}
+	if !hasConversations {
+		return false, nil, nil
+	}
+	return true, []string{`Antigravity hooks.json (.agents/hooks.json or ~/.gemini/config/hooks.json) is missing the top-level "acm" hook block`}, nil
+}
+
+func antigravityHookPaths(projectRoot, home string) []string {
+	globalPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if projectRoot == "" {
+		return []string{globalPath}
+	}
+	projectPath := filepath.Join(projectRoot, ".agents", "hooks.json")
+	if filepath.Clean(projectPath) == filepath.Clean(globalPath) {
+		return []string{globalPath}
+	}
+	return []string{projectPath, globalPath}
+}
+
+func recordAntigravityRoleGaps(counts []core.ConversationRoleCounts, report *integrationReport) {
+	for _, count := range counts {
+		if count.UpdatedAt.After(report.AntigravityLatest) {
+			report.AntigravityLatest = count.UpdatedAt
+		}
+		if count.Users > 0 && count.Assistants == 0 {
+			report.AntigravityGapCount++
+			if len(report.AntigravityRoleGaps) < maxReportedRoleGaps {
+				report.AntigravityRoleGaps = append(report.AntigravityRoleGaps, fmt.Sprintf("%s (user=%d tool=%d assistant=0)", count.ConversationID, count.Users, count.Tools))
+			}
+		}
+	}
+	if report.AntigravityGapCount > 0 {
+		report.Findings = append(report.Findings, fmt.Sprintf("%d Antigravity conversation(s) have prompts but no assistant capture", report.AntigravityGapCount))
+	}
+}
+
+type antigravityHookBlock struct {
+	Enabled       *bool `json:"enabled"`
+	PreInvocation []struct {
+		Command string `json:"command"`
+	} `json:"PreInvocation"`
+	PostToolUse []struct {
+		Hooks []struct {
+			Command string `json:"command"`
+		} `json:"hooks"`
+	} `json:"PostToolUse"`
+	Stop []struct {
+		Command string `json:"command"`
+	} `json:"Stop"`
+}
+
+func inspectAntigravityHooksFile(path string) (bool, []string, error) {
+	content, err := readBoundedConfig(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	var root map[string]json.RawMessage
+	if err = json.Unmarshal(content, &root); err != nil {
+		return false, nil, fmt.Errorf("doctor: parse Antigravity hooks %s: %w", path, err)
+	}
+	rawACM, hasACM := root["acm"]
+	if !hasACM {
+		return false, nil, nil
+	}
+	var block antigravityHookBlock
+	if err = json.Unmarshal(rawACM, &block); err != nil {
+		return true, nil, fmt.Errorf("doctor: parse Antigravity acm hook block in %s: %w", path, err)
+	}
+	return true, antigravityHookFindings(block), nil
+}
+
+func antigravityHookFindings(block antigravityHookBlock) []string {
+	var findings []string
+	if block.Enabled != nil && !*block.Enabled {
+		findings = append(findings, "Antigravity acm hook block is disabled")
+	}
+	if !hasFlatHookCommand(block.PreInvocation, "acm hook --agent antigravity --event PreInvocation") {
+		findings = append(findings, "Antigravity PreInvocation ACM hook is missing")
+	}
+	if !hasHookCommand(block.PostToolUse, "acm hook --agent antigravity --event PostToolUse") {
+		findings = append(findings, "Antigravity PostToolUse ACM hook is missing")
+	}
+	if !hasFlatHookCommand(block.Stop, "acm hook --agent antigravity --event Stop") {
+		findings = append(findings, "Antigravity Stop ACM hook is missing")
+	}
+	return findings
+}
+
+func hasFlatHookCommand(entries []struct {
+	Command string `json:"command"`
+}, command string,
+) bool {
+	for _, entry := range entries {
+		if entry.Command == command {
+			return true
+		}
+	}
+	return false
 }
 
 func checkCodexFiles(home string) (integrationReport, error) {

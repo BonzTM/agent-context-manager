@@ -272,6 +272,18 @@ type hookSpecificOutput struct {
 	AdditionalContext string `json:"additionalContext"`
 }
 
+type antigravityPreInvocationOutput struct {
+	InjectSteps []antigravityInjectStep `json:"injectSteps"`
+}
+
+type antigravityInjectStep struct {
+	SystemMessage antigravitySystemMessage `json:"systemMessage"`
+}
+
+type antigravitySystemMessage struct {
+	SystemMessage string `json:"systemMessage"`
+}
+
 // AdditionalContextJSON renders the hook output that injects context for the
 // given event. It is valid for both Claude Code and Codex.
 func AdditionalContextJSON(event, context string) ([]byte, error) {
@@ -280,6 +292,24 @@ func AdditionalContextJSON(event, context string) ([]byte, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agents: marshal hook output: %w", err)
+	}
+	return out, nil
+}
+
+// AdditionalContextJSONForAgent renders the host-specific JSON payload that
+// injects recalled context from a hook. Antigravity parses hook stdout strictly
+// with protojson and expects injectSteps[].systemMessage.systemMessage.
+func AdditionalContextJSONForAgent(agent core.Agent, event, context string) ([]byte, error) {
+	if agent != core.AgentAntigravity {
+		return AdditionalContextJSON(event, context)
+	}
+	out, err := json.Marshal(antigravityPreInvocationOutput{
+		InjectSteps: []antigravityInjectStep{{
+			SystemMessage: antigravitySystemMessage{SystemMessage: context},
+		}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("agents: marshal antigravity hook output: %w", err)
 	}
 	return out, nil
 }

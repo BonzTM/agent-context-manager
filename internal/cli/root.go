@@ -75,7 +75,7 @@ func newRootCmdWith(a *app) *cobra.Command {
 		Use:   "acm",
 		Short: "Lossless long-context management for AI coding agents",
 		Long: `acm (agent-context-manager) is a local, lossless long-context manager for AI
-coding agents — Claude Code, Codex, and OpenCode.
+coding agents — Claude Code, Codex, OpenCode, and Antigravity.
 
 It records every privacy-policy-permitted conversation in a per-project SQLite
 database under .acm/, compacts older context into a recoverable hierarchy of

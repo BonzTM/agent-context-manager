@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Antigravity support (`acm init antigravity [--global]`, `acm hook --agent antigravity` for `PreInvocation`, `PostToolUse`, and `Stop`, workspace DB resolution from hook payloads, lossless `transcript_full.jsonl` reconciliation, strict protojson recall output, and `acm doctor` integration checks).
+
 ## [1.3.0] - 2026-10-31
 
 OpenCode 2.x release: the embedded OpenCode plugin is ported to the OpenCode 2.x

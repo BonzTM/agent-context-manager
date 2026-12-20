@@ -86,8 +86,17 @@ func Run(agent core.Agent, home string, apply bool) (Result, error) {
 		if legacy != "" {
 			res.Notes = append(res.Notes, legacy)
 		}
+	case core.AgentAntigravity:
+		if err := res.add(antigravityHooks(home, apply)); err != nil {
+			return Result{}, err
+		}
+		if err := res.add(instructions(filepath.Join(home, ".gemini", "AGENTS.md"), apply)); err != nil {
+			return Result{}, err
+		}
+		res.Notes = append(res.Notes,
+			"Antigravity hooks (~/.gemini/config/hooks.json) run with ~/.gemini/config as process cwd; acm hook resolves each project's .acm/ database from the payload's workspacePaths/cwd.")
 	default:
-		return Result{}, fmt.Errorf("install: unknown agent %q (want claude-code|codex|opencode)", agent)
+		return Result{}, fmt.Errorf("install: unknown agent %q (want claude-code|codex|opencode|antigravity)", agent)
 	}
 	return res, nil
 }
@@ -131,6 +140,62 @@ func codexHooks(home string, apply bool) (Change, error) {
 	changed = ensureHookEntry(m, "PostToolUse", "", "acm hook --agent codex --event PostToolUse") || changed
 	changed = ensureHookEntry(m, "Stop", "", "acm hook --agent codex --event Stop") || changed
 	return finishJSON(path, m, changed, apply, "UserPromptSubmit + PostToolUse + Stop hooks")
+}
+
+// --- Antigravity: ~/.gemini/config/hooks.json (named top-level hook blocks) ---
+
+func antigravityHooks(home string, apply bool) (Change, error) {
+	path := filepath.Join(home, ".gemini", "config", "hooks.json")
+	m, err := readJSON(path)
+	if err != nil {
+		return Change{}, err
+	}
+	acmBlock := childMap(m, "acm")
+	changed := ensureFlatHookEntry(acmBlock, "PreInvocation", "acm hook --agent antigravity --event PreInvocation")
+	changed = ensureGroupedHookEntry(acmBlock, "PostToolUse", "*", "acm hook --agent antigravity --event PostToolUse") || changed
+	changed = ensureFlatHookEntry(acmBlock, "Stop", "acm hook --agent antigravity --event Stop") || changed
+	return finishJSON(path, m, changed, apply, "PreInvocation + PostToolUse + Stop hooks")
+}
+
+func ensureFlatHookEntry(hookBlock map[string]any, event, command string) bool {
+	entries := anySlice(hookBlock[event])
+	for _, e := range entries {
+		hm, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if cmd, ok := hm["command"].(string); ok && strings.Contains(cmd, command) {
+			return false
+		}
+	}
+	entry := map[string]any{"type": "command", "command": command}
+	hookBlock[event] = append(entries, entry)
+	return true
+}
+
+func ensureGroupedHookEntry(hookBlock map[string]any, event, matcher, command string) bool {
+	entries := anySlice(hookBlock[event])
+	for _, e := range entries {
+		em, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, h := range anySlice(em["hooks"]) {
+			hm, ok := h.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cmd, ok := hm["command"].(string); ok && strings.Contains(cmd, command) {
+				return false
+			}
+		}
+	}
+	entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}}
+	if matcher != "" {
+		entry["matcher"] = matcher
+	}
+	hookBlock[event] = append(entries, entry)
+	return true
 }
 
 func ensureAllow(m map[string]any, perm string) bool {

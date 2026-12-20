@@ -114,8 +114,35 @@ func TestAdditionalContextJSON(t *testing.T) {
 	}
 }
 
+func TestAdditionalContextJSONForAntigravity(t *testing.T) {
+	raw, err := AdditionalContextJSONForAgent(core.AgentAntigravity, EventPreInvocation, "<acm-recall>\nhit\n</acm-recall>")
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var generic map[string]any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		t.Fatalf("unmarshal generic: %v", err)
+	}
+	if len(generic) != 1 || generic["injectSteps"] == nil {
+		t.Fatalf("antigravity hook output must contain only injectSteps, got: %s", raw)
+	}
+	var out struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string `json:"systemMessage"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal typed: %v", err)
+	}
+	if len(out.InjectSteps) != 1 || out.InjectSteps[0].SystemMessage.SystemMessage != "<acm-recall>\nhit\n</acm-recall>" {
+		t.Fatalf("unexpected antigravity output: %+v", out)
+	}
+}
+
 func TestBuildInit(t *testing.T) {
-	for _, agent := range []core.Agent{core.AgentClaude, core.AgentCodex, core.AgentOpenCode} {
+	for _, agent := range []core.Agent{core.AgentClaude, core.AgentCodex, core.AgentOpenCode, core.AgentAntigravity} {
 		plan, err := BuildInit(agent)
 		if err != nil {
 			t.Fatalf("BuildInit(%s): %v", agent, err)

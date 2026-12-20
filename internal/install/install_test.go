@@ -495,3 +495,82 @@ func TestWriteThroughDanglingSymlink(t *testing.T) {
 		t.Fatal("content not created at the dangling link's target")
 	}
 }
+
+func TestInstallAntigravityPreservesSiblingHooksAndSymlinkedAgentsMD(t *testing.T) {
+	home := t.TempDir()
+	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	existingHooks := `{"hindsight":{"PreInvocation":[{"type":"command","command":"node ./hooks/hindsight.mjs"}]}}`
+	if err := os.WriteFile(hooksPath, []byte(existingHooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	canonical := filepath.Join(home, ".agents", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(canonical), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(canonical, []byte("# Global Instructions\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	geminiAgents := filepath.Join(home, ".gemini", "AGENTS.md")
+	if err := os.Symlink(canonical, geminiAgents); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry run must leave files untouched.
+	if _, err := Run(core.AgentAntigravity, home, false); err != nil {
+		t.Fatalf("dry-run: %v", err)
+	}
+	if strings.Contains(readFile(t, hooksPath), `"acm"`) {
+		t.Fatal("dry-run modified hooks.json")
+	}
+
+	// Apply must add acm block, preserve hindsight, and update canonical AGENTS.md via symlink.
+	res, err := Run(core.AgentAntigravity, home, true)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if len(res.Notes) == 0 {
+		t.Fatal("expected Antigravity install note")
+	}
+	var parsed map[string]any
+	if uErr := json.Unmarshal([]byte(readFile(t, hooksPath)), &parsed); uErr != nil {
+		t.Fatalf("parse hooks.json: %v", uErr)
+	}
+	if parsed["hindsight"] == nil || parsed["acm"] == nil {
+		t.Fatalf("hooks.json missing hindsight or acm block: %+v", parsed)
+	}
+	fi, err := os.Lstat(geminiAgents)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("AGENTS.md symlink was not preserved: err=%v", err)
+	}
+	if !strings.Contains(readFile(t, canonical), "acm expand") {
+		t.Fatal("drill-down instructions were not written through symlink")
+	}
+
+	// Second apply must be a clean no-op.
+	res2, err := Run(core.AgentAntigravity, home, true)
+	if err != nil {
+		t.Fatalf("second apply: %v", err)
+	}
+	for _, change := range res2.Changes {
+		if !change.Skipped {
+			t.Fatalf("second apply was not idempotent: %+v", res2.Changes)
+		}
+	}
+}
+
+func TestInstallAntigravityRefusesInvalidHooksJSON(t *testing.T) {
+	home := t.TempDir()
+	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooksPath, []byte("{broken json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(core.AgentAntigravity, home, true); err == nil {
+		t.Fatal("expected error for invalid hooks.json")
+	}
+}

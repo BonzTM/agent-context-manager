@@ -95,3 +95,44 @@ func TestLoadDefaultLogLevelIsInfo(t *testing.T) {
 		t.Fatalf("LogLevel = %v, want info", cfg.LogLevel)
 	}
 }
+
+func TestLoadWorkDirResolvesAncestorDotAcm(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, DirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "sub", "dir")
+	if err := os.MkdirAll(nested, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	t.Setenv(EnvDBPath, "")
+	t.Setenv(EnvClaudeProjectDir, "")
+	t.Chdir(other)
+
+	cfg, err := Load(Options{WorkDir: nested})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := filepath.Join(root, DirName, DBFileName)
+	if cfg.DBPath != want {
+		t.Fatalf("DBPath = %q, want %q", cfg.DBPath, want)
+	}
+	if cfg.ProjectRoot != root {
+		t.Fatalf("ProjectRoot = %q, want %q", cfg.ProjectRoot, root)
+	}
+}
+
+func TestLoadEnvDBPathWinsOverWorkDir(t *testing.T) {
+	dir := t.TempDir()
+	want := filepath.Join(dir, "override.db")
+	t.Setenv(EnvDBPath, want)
+
+	cfg, err := Load(Options{WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DBPath != want {
+		t.Fatalf("DBPath = %q, want %q", cfg.DBPath, want)
+	}
+}

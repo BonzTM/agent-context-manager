@@ -12,15 +12,16 @@ type Agent string
 
 // Supported host agents.
 const (
-	AgentClaude   Agent = "claude-code"
-	AgentCodex    Agent = "codex"
-	AgentOpenCode Agent = "opencode"
+	AgentClaude      Agent = "claude-code"
+	AgentCodex       Agent = "codex"
+	AgentOpenCode    Agent = "opencode"
+	AgentAntigravity Agent = "antigravity"
 )
 
 // Valid reports whether a is a recognized agent.
 func (a Agent) Valid() bool {
 	switch a {
-	case AgentClaude, AgentCodex, AgentOpenCode:
+	case AgentClaude, AgentCodex, AgentOpenCode, AgentAntigravity:
 		return true
 	default:
 		return false

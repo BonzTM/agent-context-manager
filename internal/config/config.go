@@ -40,6 +40,9 @@ const (
 type Options struct {
 	// DBPath is the value of --db ("" means resolve via the precedence chain).
 	DBPath string
+	// WorkDir optionally overrides the process working directory used for the
+	// ancestor .acm/ lookup when --db, ACM_DB, and CLAUDE_PROJECT_DIR are unset.
+	WorkDir string
 	// LogLevel is the value of --log-level ("" means env ACM_LOG_LEVEL or "info").
 	LogLevel string
 	// LogJSON forces JSON logs; env ACM_LOG_JSON can also enable it.
@@ -63,7 +66,7 @@ type Config struct {
 // reading the environment and the working directory, and never creates files;
 // opening or migrating the database is the caller's separate, explicit step.
 func Load(opts Options) (Config, error) {
-	dbPath, projectRoot, err := resolveDBPath(opts.DBPath)
+	dbPath, projectRoot, err := resolveDBPath(opts.DBPath, opts.WorkDir)
 	if err != nil {
 		return Config{}, err
 	}
@@ -111,7 +114,7 @@ func (c Config) Validate() error {
 // Bare cwd is never trusted on its own (step 4 walks up first) because agents
 // invoke acm from varying directories; the same project must resolve to the
 // same database regardless of where the agent happened to be.
-func resolveDBPath(flagVal string) (dbPath, projectRoot string, err error) {
+func resolveDBPath(flagVal, workDir string) (dbPath, projectRoot string, err error) {
 	switch {
 	case flagVal != "":
 		dbPath, err = filepath.Abs(flagVal)
@@ -121,7 +124,7 @@ func resolveDBPath(flagVal string) (dbPath, projectRoot string, err error) {
 		dbPath = filepath.Join(os.Getenv(EnvClaudeProjectDir), DirName, DBFileName)
 	default:
 		var root string
-		root, err = findAncestorWithDir(DirName)
+		root, err = findAncestorWithDir(workDir, DirName)
 		if err != nil {
 			return "", "", err
 		}
@@ -144,17 +147,19 @@ func deriveProjectRoot(dbPath string) string {
 	return parent
 }
 
-// findAncestorWithDir walks up from the working directory looking for a
-// directory that already contains a child directory named name. It returns that
-// ancestor, or the working directory itself if none is found before the
-// filesystem root.
-func findAncestorWithDir(name string) (string, error) {
-	cwd, err := os.Getwd()
+const maxAncestorHops = 256
+
+// findAncestorWithDir walks up from startDir (or the process working directory
+// when startDir is empty) looking for a directory that already contains a child
+// directory named name. It returns that ancestor, or the starting directory
+// itself if none is found before the filesystem root.
+func findAncestorWithDir(startDir, name string) (string, error) {
+	cwd, err := resolveStartDir(startDir)
 	if err != nil {
-		return "", fmt.Errorf("getwd: %w", err)
+		return "", err
 	}
 	dir := cwd
-	for {
+	for range maxAncestorHops {
 		if info, statErr := os.Stat(filepath.Join(dir, name)); statErr == nil && info.IsDir() {
 			return dir, nil
 		}
@@ -166,6 +171,22 @@ func findAncestorWithDir(name string) (string, error) {
 		}
 		dir = parent
 	}
+	return cwd, nil
+}
+
+func resolveStartDir(startDir string) (string, error) {
+	if startDir == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("getwd: %w", err)
+		}
+		return cwd, nil
+	}
+	abs, err := filepath.Abs(startDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve workdir: %w", err)
+	}
+	return abs, nil
 }
 
 func parseLevel(s string) (slog.Level, error) {
