@@ -88,3 +88,51 @@ func TestClaudeTranscriptHasNoCodexFallbacks(t *testing.T) {
 		t.Fatalf("err = %v, want os.ErrNotExist", err)
 	}
 }
+
+func TestAntigravityTranscriptPrefersFullCopy(t *testing.T) {
+	dir := t.TempDir()
+	compact := filepath.Join(dir, "transcript.jsonl")
+	full := filepath.Join(dir, "transcript_full.jsonl")
+	compactLines := `{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nhi\n</USER_REQUEST>"}
+{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}]}
+{"step_index":2,"type":"PLANNER_RESPONSE","content":"truncated preview","truncated_fields":["content"]}
+`
+	fullLines := `{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nhi\n</USER_REQUEST>"}
+{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}]}
+{"step_index":2,"type":"PLANNER_RESPONSE","content":"full untruncated assistant reply"}
+not valid json
+`
+	if err := os.WriteFile(compact, []byte(compactLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(fullLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	messages, report, err := ReconcileTranscriptAssistant(core.AgentAntigravity, compact)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(messages) != 1 || messages[0].Content != "full untruncated assistant reply" || messages[0].ExternalID != "antigravity:step:2" {
+		t.Fatalf("unexpected messages: %+v", messages)
+	}
+	if report.Malformed != 1 || report.Assistant != 1 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+}
+
+func TestAntigravityTranscriptFallsBackToCompactCopy(t *testing.T) {
+	compact := filepath.Join(t.TempDir(), "transcript.jsonl")
+	lines := `{"step_index":5,"type":"PLANNER_RESPONSE","content":"compact answer"}` + "\n"
+	if err := os.WriteFile(compact, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	messages, _, err := ReconcileTranscriptAssistant(core.AgentAntigravity, compact)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(messages) != 1 || messages[0].Content != "compact answer" || messages[0].ExternalID != "antigravity:step:5" {
+		t.Fatalf("unexpected messages: %+v", messages)
+	}
+}

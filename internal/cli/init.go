@@ -37,7 +37,7 @@ func newInitCmd(a *app) *cobra.Command {
 			"With a single global install, acm captures into whichever project you are\n" +
 			"working in — the database is resolved from the working directory at hook time,\n" +
 			"and a .acm/ directory is created on first write.\n\n" +
-			"Supported agents: claude-code, codex, opencode.",
+			"Supported agents: claude-code, codex, opencode, antigravity.",
 		Example: `  acm init claude-code                   # project snippets to merge
   acm init claude-code --global --dry-run # preview a global install
   acm init claude-code --global           # install globally for every project`,

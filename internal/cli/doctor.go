@@ -70,11 +70,17 @@ func newDoctorCmd(a *app) *cobra.Command {
 func printIntegrationReport(out io.Writer, report integrationReport) {
 	if !report.CodexDetected {
 		fmt.Fprintln(out, "codex:          not detected")
-		return
+	} else {
+		fmt.Fprintf(out, "codex acm:      executable=%s latest_capture=%s\n", valueOr(report.Executable, "unresolved"), formatCaptureTime(report.LatestCapture))
+		for _, gap := range report.RoleGaps {
+			fmt.Fprintln(out, "role gap:       "+gap)
+		}
 	}
-	fmt.Fprintf(out, "codex acm:      executable=%s latest_capture=%s\n", valueOr(report.Executable, "unresolved"), formatCaptureTime(report.LatestCapture))
-	for _, gap := range report.RoleGaps {
-		fmt.Fprintln(out, "role gap:       "+gap)
+	if report.AntigravityDetected {
+		fmt.Fprintf(out, "antigravity:    executable=%s latest_capture=%s\n", valueOr(report.AntigravityExec, "unresolved"), formatCaptureTime(report.AntigravityLatest))
+		for _, gap := range report.AntigravityRoleGaps {
+			fmt.Fprintln(out, "role gap:       "+gap)
+		}
 	}
 	for _, finding := range report.Findings {
 		fmt.Fprintln(out, "finding:        "+finding)

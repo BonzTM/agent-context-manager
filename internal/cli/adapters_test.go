@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bonztm/agent-context-manager/internal/agents"
+	"github.com/bonztm/agent-context-manager/internal/config"
 	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/store"
 )
@@ -344,4 +346,101 @@ func assertSecretAbsent(t *testing.T, content string, secrets ...string) {
 			t.Fatalf("secret %q persisted in %q", secret, content)
 		}
 	}
+}
+
+func TestHookAntigravityLifecycleAndProtoJSONOutput(t *testing.T) {
+	workspace := t.TempDir()
+	dbPath := filepath.Join(workspace, config.DirName, config.DBFileName)
+
+	// Seed prior history so PreInvocation recall fires.
+	prior := `{"agent":"antigravity","session_id":"prior-ag","messages":[
+		{"role":"assistant","content":"use strict protojson for antigravity hook stdout","external_id":"antigravity:step:2"}
+	]}`
+	runACM(t, dbPath, prior, "ingest")
+
+	// Simulate Antigravity launching the global hook with process CWD = ~/.gemini/config
+	// while the workspace path is passed in stdin JSON.
+	hookDir := t.TempDir()
+	t.Chdir(hookDir)
+	t.Setenv(config.EnvDBPath, "")
+	t.Setenv(config.EnvClaudeProjectDir, "")
+
+	prePayload := fmt.Sprintf(`{"conversationId":"ag-cur","invocationNum":0,"initialNumSteps":1,"lastUserInput":"how does antigravity protojson stdout work","workspacePaths":[%q],"cwd":%q}`, workspace, workspace)
+	out := runACMWithoutDBFlag(t, prePayload, "hook", "--agent", "antigravity", "--event", "PreInvocation")
+	if strings.Contains(out, "hookSpecificOutput") {
+		t.Fatalf("Antigravity hook must not emit hookSpecificOutput:\n%s", out)
+	}
+	var preOut struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string `json:"systemMessage"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	if err := json.Unmarshal([]byte(out), &preOut); err != nil {
+		t.Fatalf("invalid Antigravity PreInvocation JSON %q: %v", out, err)
+	}
+	if len(preOut.InjectSteps) != 1 || !strings.Contains(preOut.InjectSteps[0].SystemMessage.SystemMessage, "protojson") {
+		t.Fatalf("expected recalled context in injectSteps, got: %s", out)
+	}
+
+	// Mid-turn invocationNum > 0 must immediately emit {} without capturing again.
+	midPayload := fmt.Sprintf(`{"conversationId":"ag-cur","invocationNum":1,"initialNumSteps":3,"lastUserInput":"how does antigravity protojson stdout work","workspacePaths":[%q]}`, workspace)
+	midOut := strings.TrimSpace(runACMWithoutDBFlag(t, midPayload, "hook", "--agent", "antigravity", "--event", "PreInvocation"))
+	if midOut != "{}" {
+		t.Fatalf("mid-turn PreInvocation output = %q, want {}", midOut)
+	}
+	assertMessageCount(t, dbPath, 2)
+
+	// PostToolUse captures toolCall + error and emits {}.
+	toolPayload := fmt.Sprintf(`{"conversationId":"ag-cur","stepIdx":4,"toolCall":{"id":"toolu_1","name":"run_command","args":{"CommandLine":"go test"}},"error":"exit status 1","workspacePaths":[%q]}`, workspace)
+	toolOut := strings.TrimSpace(runACMWithoutDBFlag(t, toolPayload, "hook", "--agent", "antigravity", "--event", "PostToolUse"))
+	if toolOut != "{}" {
+		t.Fatalf("PostToolUse output = %q, want {}", toolOut)
+	}
+	assertMessageCount(t, dbPath, 3)
+
+	// Stop prefers transcript_full.jsonl over compact transcript.jsonl and emits {}.
+	logsDir := t.TempDir()
+	compact := filepath.Join(logsDir, "transcript.jsonl")
+	full := filepath.Join(logsDir, "transcript_full.jsonl")
+	if err := os.WriteFile(compact, []byte(`{"step_index":5,"type":"PLANNER_RESPONSE","content":"truncated","truncated_fields":["content"]}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(`{"step_index":5,"type":"PLANNER_RESPONSE","content":"full lossless antigravity answer"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopPayload := fmt.Sprintf(`{"conversationId":"ag-cur","transcriptPath":%q,"workspacePaths":[%q]}`, compact, workspace)
+	stopOut := strings.TrimSpace(runACMWithoutDBFlag(t, stopPayload, "hook", "--agent", "antigravity", "--event", "Stop"))
+	if stopOut != "{}" {
+		t.Fatalf("Stop output = %q, want {}", stopOut)
+	}
+	assertMessageCount(t, dbPath, 4)
+
+	// Verify the full untruncated assistant text was stored, and hookDir never got a .acm dir.
+	grepOut := runACM(t, dbPath, "", "grep", "--substr", "full lossless antigravity answer")
+	if !strings.Contains(grepOut, "full lossless antigravity answer") {
+		t.Fatalf("full assistant reply missing from store: %q", grepOut)
+	}
+	if _, err := os.Stat(filepath.Join(hookDir, config.DirName)); !os.IsNotExist(err) {
+		t.Fatalf("hook created .acm in hook process cwd instead of workspace: err=%v", err)
+	}
+
+	// Re-running Stop must be idempotent.
+	runACMWithoutDBFlag(t, stopPayload, "hook", "--agent", "antigravity", "--event", "Stop")
+	assertMessageCount(t, dbPath, 4)
+}
+
+func runACMWithoutDBFlag(t *testing.T, stdin string, args ...string) string {
+	t.Helper()
+	cmd := newRootCmd()
+	var stdout, stderr bytes.Buffer
+	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs(args)
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("acm %v failed: %v\nstderr: %s", args, err, stderr.String())
+	}
+	return stdout.String()
 }

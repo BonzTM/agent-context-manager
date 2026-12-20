@@ -69,6 +69,26 @@ const codexHooksSnippet = `{
 }
 `
 
+const antigravityHooksSnippet = `{
+  "acm": {
+    "PreInvocation": [
+      { "type": "command", "command": "acm hook --agent antigravity --event PreInvocation" }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "acm hook --agent antigravity --event PostToolUse" }
+        ]
+      }
+    ],
+    "Stop": [
+      { "type": "command", "command": "acm hook --agent antigravity --event Stop" }
+    ]
+  }
+}
+`
+
 // BuildInit returns the integration assets and instructions for an agent.
 func BuildInit(agent core.Agent) (InitPlan, error) {
 	switch agent {
@@ -101,6 +121,17 @@ func BuildInit(agent core.Agent) (InitPlan, error) {
 			Instructions: instructions(core.AgentOpenCode,
 				"Install the embedded OpenCode 2.x plugin with 'acm init --global opencode' (writes ~/.config/opencode/plugins/acm/server.ts),",
 				"or for this project copy that file to <repo>/.opencode/plugins/acm/server.ts. Append AGENTS.acm.md to your AGENTS.md."),
+		}, nil
+	case core.AgentAntigravity:
+		return InitPlan{
+			Assets: []Asset{
+				{RelPath: "hooks.snippet.json", Content: antigravityHooksSnippet},
+				{RelPath: "AGENTS.acm.md", Content: DrillDownDoc},
+			},
+			Instructions: instructions(core.AgentAntigravity,
+				"Merge hooks.snippet.json into ~/.gemini/config/hooks.json (or <repo>/.agents/hooks.json for a single project),",
+				"and append AGENTS.acm.md to ~/.gemini/AGENTS.md (or your project's AGENTS.md).",
+				"Tip: 'acm init --global antigravity' does all of this for every project."),
 		}, nil
 	default:
 		return InitPlan{}, fmt.Errorf("agents: unknown agent %q", agent)

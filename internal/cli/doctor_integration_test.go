@@ -113,3 +113,79 @@ func containsFinding(findings []string, want string) bool {
 	}
 	return false
 }
+
+func TestDoctorAntigravityHealthyAndRoleGap(t *testing.T) {
+	home := t.TempDir()
+	installHealthyAntigravityFixture(t, home)
+	t.Setenv("HOME", home)
+	dbPath := filepath.Join(t.TempDir(), "acm.db")
+
+	// Healthy setup with no role gaps must succeed.
+	root := newRootCmd()
+	var output bytes.Buffer
+	root.SetOut(&output)
+	root.SetErr(&output)
+	root.SetArgs([]string{"--db", dbPath, "doctor"})
+	if err := root.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("doctor failed on healthy Antigravity setup: %v\n%s", err, output.String())
+	}
+	if !strings.Contains(output.String(), "antigravity:") {
+		t.Fatalf("doctor output missing antigravity summary:\n%s", output.String())
+	}
+
+	// Add an Antigravity conversation with a user prompt and no assistant turn -> doctor must flag it.
+	payload := `{"agent":"antigravity","session_id":"ag-gap","messages":[{"role":"user","content":"uncaptured reply","external_id":"antigravity:step:1:input:0"}]}`
+	runACM(t, dbPath, payload, "ingest")
+
+	root2 := newRootCmd()
+	var output2 bytes.Buffer
+	root2.SetOut(&output2)
+	root2.SetErr(&output2)
+	root2.SetArgs([]string{"--db", dbPath, "doctor"})
+	if err := root2.ExecuteContext(context.Background()); err == nil {
+		t.Fatalf("doctor accepted Antigravity conversation with no assistant rows:\n%s", output2.String())
+	}
+	if !strings.Contains(output2.String(), "Antigravity conversation(s) have prompts but no assistant capture") {
+		t.Fatalf("doctor output missing Antigravity role gap finding:\n%s", output2.String())
+	}
+}
+
+func TestCheckAntigravityHooksFlagsMissingAndDisabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	content := `{"acm":{"enabled":false,"PreInvocation":[{"type":"command","command":"acm hook --agent antigravity --event PreInvocation"}]}}`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	detected, findings, err := checkAntigravityHooks(path, false)
+	if err != nil {
+		t.Fatalf("checkAntigravityHooks: %v", err)
+	}
+	if !detected {
+		t.Fatal("expected acm hook block to be detected")
+	}
+	for _, want := range []string{"disabled", "PostToolUse", "Stop"} {
+		if !containsFinding(findings, want) {
+			t.Fatalf("findings %+v missing %q", findings, want)
+		}
+	}
+}
+
+func installHealthyAntigravityFixture(t *testing.T, home string) {
+	t.Helper()
+	cfgDir := filepath.Join(home, ".gemini", "config")
+	binDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "acm"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	hooks := `{"acm":{"PreInvocation":[{"type":"command","command":"acm hook --agent antigravity --event PreInvocation"}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"acm hook --agent antigravity --event PostToolUse"}]}],"Stop":[{"type":"command","command":"acm hook --agent antigravity --event Stop"}]}}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "hooks.json"), []byte(hooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

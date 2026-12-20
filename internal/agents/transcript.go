@@ -68,6 +68,12 @@ type codexEventLine struct {
 	} `json:"payload"`
 }
 
+type antigravityTranscriptLine struct {
+	StepIndex *int   `json:"step_index"`
+	Type      string `json:"type"`
+	Content   string `json:"content"`
+}
+
 type codexTranscriptState struct {
 	turnID  string
 	pending core.IngestMessage
@@ -121,12 +127,18 @@ func ReconcileTranscriptAssistant(agent core.Agent, path string) ([]core.IngestM
 
 // openTranscript opens the first existing copy of a transcript. Codex
 // compresses older rollouts in place (<path>.zst) and moves archived threads
-// to <codex home>/archived_sessions/, so for Codex those locations are tried
-// after the recorded path. The error wraps os.ErrNotExist when none exists.
+// to <codex home>/archived_sessions/. Antigravity writes truncated previews to
+// transcript.jsonl alongside full untruncated entries in transcript_full.jsonl,
+// so the full copy is tried first. The error wraps os.ErrNotExist when none
+// exists.
 func openTranscript(agent core.Agent, path string) (io.ReadCloser, error) {
 	candidates := []string{path}
-	if agent == core.AgentCodex {
+	switch agent {
+	case core.AgentCodex:
 		candidates = codexRolloutCandidates(path)
+	case core.AgentAntigravity:
+		candidates = antigravityTranscriptCandidates(path)
+	case core.AgentClaude, core.AgentOpenCode:
 	}
 	for _, candidate := range candidates {
 		f, err := os.Open(candidate)
@@ -142,6 +154,13 @@ func openTranscript(agent core.Agent, path string) (io.ReadCloser, error) {
 		return newZstdReadCloser(f)
 	}
 	return nil, fmt.Errorf("%s: %w", path, os.ErrNotExist)
+}
+
+func antigravityTranscriptCandidates(path string) []string {
+	if filepath.Base(path) != "transcript.jsonl" {
+		return []string{path}
+	}
+	return []string{filepath.Join(filepath.Dir(path), "transcript_full.jsonl"), path}
 }
 
 // codexRolloutCandidates lists where a Codex rollout recorded at path may now
@@ -195,9 +214,92 @@ func parseTranscriptRecord(agent core.Agent, raw []byte, codexState *codexTransc
 		return parseClaudeTranscriptLine(raw)
 	case core.AgentCodex:
 		return codexState.consume(raw)
+	case core.AgentAntigravity:
+		return parseAntigravityTranscriptLine(raw)
 	default:
 		return core.IngestMessage{}, false, false
 	}
+}
+
+func parseAntigravityTranscriptLine(raw []byte) (core.IngestMessage, bool, bool) {
+	var line antigravityTranscriptLine
+	if err := json.Unmarshal(raw, &line); err != nil {
+		return core.IngestMessage{}, false, true
+	}
+	if line.Type != "PLANNER_RESPONSE" {
+		return core.IngestMessage{}, false, false
+	}
+	content := strings.TrimSpace(line.Content)
+	if content == "" {
+		return core.IngestMessage{}, false, false
+	}
+	externalID := ""
+	if line.StepIndex != nil {
+		externalID = fmt.Sprintf("antigravity:step:%d", *line.StepIndex)
+	}
+	return transcriptMessage([]string{content}, externalID, raw)
+}
+
+// ExtractLatestAntigravityUserInput scans an Antigravity transcript (bounded by
+// transcriptMaxLines) and returns the latest USER_INPUT prompt text with host
+// wrapper tags stripped.
+func ExtractLatestAntigravityUserInput(path string) (string, error) {
+	f, err := openTranscript(core.AgentAntigravity, path)
+	if err != nil {
+		return "", fmt.Errorf("agents: open transcript: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var latest string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), transcriptScanBuffer)
+	for range transcriptMaxLines {
+		if !sc.Scan() {
+			break
+		}
+		var line antigravityTranscriptLine
+		if json.Unmarshal(sc.Bytes(), &line) != nil || line.Type != "USER_INPUT" {
+			continue
+		}
+		if text := unwrapAntigravityUserRequest(line.Content); text != "" {
+			latest = text
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", fmt.Errorf("agents: read transcript: %w", err)
+	}
+	return latest, nil
+}
+
+func unwrapAntigravityUserRequest(raw string) string {
+	const (
+		openTag  = "<USER_REQUEST>"
+		closeTag = "</USER_REQUEST>"
+	)
+	if _, rest, found := strings.Cut(raw, openTag); found {
+		if body, _, closed := strings.Cut(rest, closeTag); closed {
+			return strings.TrimSpace(body)
+		}
+	}
+	cleaned := stripXMLTagBlock(raw, "<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>")
+	cleaned = stripXMLTagBlock(cleaned, "<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>")
+	return strings.TrimSpace(cleaned)
+}
+
+func stripXMLTagBlock(text, openTag, closeTag string) string {
+	const maxBlocks = 16
+	for range maxBlocks {
+		before, rest, found := strings.Cut(text, openTag)
+		if !found {
+			break
+		}
+		_, after, closed := strings.Cut(rest, closeTag)
+		if !closed {
+			break
+		}
+		text = before + after
+	}
+	return text
 }
 
 func parseClaudeTranscriptLine(raw []byte) (core.IngestMessage, bool, bool) {

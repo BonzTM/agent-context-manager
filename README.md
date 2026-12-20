@@ -109,10 +109,11 @@ acm init claude-code --global            # install for every project
 
 The install is safe and idempotent: it merges acm's hooks and drill-down
 instructions into your existing config without overwriting other settings, and
-re-running changes nothing. Repeat for `codex` and `opencode` as needed. For
-Codex it writes `~/.codex/hooks.json` (capture + recall) and `notify`; for
-OpenCode it drops a self-contained plugin into OpenCode's auto-load directory —
-no npm step.
+re-running changes nothing. Repeat for `codex`, `opencode`, and `antigravity` as
+needed. For Codex it writes `~/.codex/hooks.json` (capture + recall) and
+`notify`; for OpenCode it drops a self-contained plugin into OpenCode's
+auto-load directory — no npm step; for Antigravity it adds an `"acm"` block to
+`~/.gemini/config/hooks.json` and updates `~/.gemini/AGENTS.md`.
 
 Prefer per-project, committable setup instead? Omit `--global` to generate
 snippets under `.acm/init/<agent>/` for you to merge:
@@ -140,6 +141,7 @@ acm expand <summary-id>   # recover a summary's verbatim sources
 | Claude Code | ✅ hooks (prompts, tools, assistant transcript) | ✅ | ✅ shell tool | augment |
 | Codex | ✅ hooks + notify (prompts, tools, final assistant message) | ✅ | ✅ shell tool | augment |
 | OpenCode | ✅ plugin (messages + tool calls) | ✅ transform | ✅ shell tool | ✅ transform |
+| Antigravity | ✅ hooks (prompts, tool calls, full assistant transcript) | ✅ `PreInvocation` | ✅ shell tool | augment |
 
 Setup for each agent is in [docs/integrations.md](docs/integrations.md). How acm's
 surface compares to the other LCM implementations (volt, lossless-claw,
