@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-20
+
+Antigravity release: adds first-class Google Antigravity support across hook
+capture, automatic recall, lossless transcript reconciliation, project/global
+installation, and `acm doctor` diagnostics.
+
 ### Added
 
 - Antigravity support (`acm init antigravity [--global]`, `acm hook --agent antigravity` for `PreInvocation`, `PostToolUse`, and `Stop`, workspace DB resolution from hook payloads, lossless `transcript_full.jsonl` reconciliation, strict protojson recall output, and `acm doctor` integration checks).
+
+See [docs/release-notes/RELEASE_NOTES_1.4.0.md](docs/release-notes/RELEASE_NOTES_1.4.0.md) for the full release notes.
 
 ## [1.3.0] - 2026-10-31
 
@@ -301,7 +309,8 @@ budget, and recoverable on demand through the agent's own shell tool.
 
 See [docs/release-notes/RELEASE_NOTES_1.0.0.md](docs/release-notes/RELEASE_NOTES_1.0.0.md) for the full release notes.
 
-[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.4.0
 [1.3.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.3.0
 [1.2.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.2.0
 [1.1.1]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.1.1
