@@ -133,10 +133,7 @@ func (options *hookOptions) captureRequest(stdin io.Reader, args []string) (core
 }
 
 func (a *app) applyHookWorkDir(agent core.Agent, payload []byte) error {
-	if agent != core.AgentAntigravity || a.opts.DBPath != "" {
-		return nil
-	}
-	if os.Getenv(config.EnvDBPath) != "" || os.Getenv(config.EnvClaudeProjectDir) != "" {
+	if agent != core.AgentAntigravity {
 		return nil
 	}
 	workDir := agents.HookWorkDir(payload)
@@ -148,6 +145,9 @@ func (a *app) applyHookWorkDir(agent core.Agent, payload []byte) error {
 	cfg, err := config.Load(opts)
 	if err != nil {
 		return err
+	}
+	if cfg.DBPath == a.cfg.DBPath && cfg.ProjectRoot == a.cfg.ProjectRoot {
+		return nil
 	}
 	policy, err := privacy.Load(cfg.ProjectRoot)
 	if err != nil {

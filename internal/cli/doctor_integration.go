@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -81,11 +82,8 @@ func checkAntigravityIntegration(ctx context.Context, sq *store.SQLite, home str
 	}
 	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
 	detected, hookFindings, err := checkAntigravityHooks(hooksPath, len(counts) > 0)
-	if err != nil {
+	if err != nil || !detected {
 		return err
-	}
-	if !detected {
-		return nil
 	}
 	report.AntigravityDetected = true
 	report.Findings = append(report.Findings, hookFindings...)
@@ -94,6 +92,11 @@ func checkAntigravityIntegration(ctx context.Context, sq *store.SQLite, home str
 	} else {
 		report.Findings = append(report.Findings, `Antigravity hook executable "acm" is not resolvable on PATH`)
 	}
+	recordAntigravityRoleGaps(counts, report)
+	return nil
+}
+
+func recordAntigravityRoleGaps(counts []core.ConversationRoleCounts, report *integrationReport) {
 	for _, count := range counts {
 		if count.UpdatedAt.After(report.AntigravityLatest) {
 			report.AntigravityLatest = count.UpdatedAt
@@ -108,7 +111,6 @@ func checkAntigravityIntegration(ctx context.Context, sq *store.SQLite, home str
 	if report.AntigravityGapCount > 0 {
 		report.Findings = append(report.Findings, fmt.Sprintf("%d Antigravity conversation(s) have prompts but no assistant capture", report.AntigravityGapCount))
 	}
-	return nil
 }
 
 type antigravityHookBlock struct {
@@ -128,7 +130,7 @@ type antigravityHookBlock struct {
 
 func checkAntigravityHooks(path string, hasConversations bool) (bool, []string, error) {
 	content, err := readBoundedConfig(path)
-	if os.IsNotExist(err) {
+	if errors.Is(err, os.ErrNotExist) {
 		if !hasConversations {
 			return false, nil, nil
 		}
