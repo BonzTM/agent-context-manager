@@ -16,16 +16,95 @@ These are available on every command:
 
 ## Database path resolution
 
-When `--db` is not given, the database path is resolved in this order:
+Every session of a project uses one database. `acm` selects it in this order:
 
-1. `$ACM_DB`
-2. `$CLAUDE_PROJECT_DIR/.acm/acm.db` (Claude Code sets this for spawned tools)
-3. The nearest ancestor directory containing a `.acm/` directory
-4. `<current working directory>/.acm/acm.db`
+1. `--db`
+2. `$ACM_DB`
+3. `<project root>/.acm/acm.db`, where the project root comes from a start
+   directory
 
-This makes a project resolve to the same database regardless of which
-subdirectory a command is invoked from. The working directory alone is never
-trusted, because agents launch tools from varying directories.
+The start directory is the first of these that is available:
+
+1. The directory in the hook payload: `workspacePaths[0]`, else `cwd`. It must
+   be an absolute path of an existing directory.
+2. `$CLAUDE_PROJECT_DIR`. Claude Code keeps it at the directory where the
+   session started, even after the session enters a worktree.
+3. The working directory of the process.
+
+### Project root
+
+| Start directory | Project root |
+|------|---------|
+| Inside a git repository | The main checkout. `acm` never looks above it |
+| Inside a linked worktree | The main checkout. A `.acm/` in the worktree is ignored |
+| Inside a submodule | The submodule. In a linked worktree of the superproject, the same submodule of the main checkout, if it is initialized there |
+| Inside a repository nested in another one | The nested repository |
+| In a worktree of a bare repository | The directory whose `.git` file points at the bare repository, else the bare repository itself |
+| Below a `.git` file that is damaged or points nowhere | The directory that contains the `.git` file |
+| Outside git | The nearest ancestor that has a `.acm/`, else the start directory |
+
+Outside git, the walk stops below `$HOME`. A `~/.acm/` is used only by sessions
+that run in `$HOME` itself. `acm` reads git's files directly and does not run
+`git`. Symbolic links are resolved first.
+
+A repository made with `git init --separate-git-dir` does not record its main
+checkout. Its linked worktrees share a database in the git directory, and the
+main checkout keeps its own.
+
+### Behavior on each host
+
+| Host | Start directory |
+|------|---------|
+| Claude Code | `cwd` in the hook payload |
+| Codex | `cwd` in the hook or notify payload |
+| Antigravity | `workspacePaths[0]` in the hook payload, else `cwd` |
+| OpenCode | The location's directory. The plugin runs `acm` there and removes an inherited `CLAUDE_PROJECT_DIR` |
+
+A session that changes directory keeps its database while it stays in the same
+repository, including its worktrees. When it moves to another repository, later
+events go to that repository's database under the same session ID. Commands that
+an agent runs in a shell resolve from `$CLAUDE_PROJECT_DIR` or the shell's
+working directory, so use `--db` to read the other database.
+
+## Repairing mixed or stranded databases
+
+Releases up to 1.4.0 gave each linked worktree its own database. They could also
+pool unrelated projects in the `.acm/` of a parent directory, and they opened
+the wrong file when a path contained `#`, `?` or `%`. `acm doctor` warns about
+databases that need a repair. The warning does not change its exit code.
+
+WARNING: `--apply` removes conversations from the source database after it
+verifies the copies. Run the preview first. Use `--keep-source` to keep them.
+
+1. Go to the project, or name a database with `--db`.
+2. Run `acm rehome`. It prints counts, sizes and paths, and changes nothing.
+3. Run `acm rehome --apply`.
+
+```sh
+acm rehome                                      # this project and its worktrees
+acm --db ~/git/.acm/acm.db rehome --apply       # split a pooled database
+acm --db sub/.acm/acm.db rehome --apply         # import a subdirectory's database
+```
+
+- **Assignment.** A conversation goes to the project in which most of its
+  messages were recorded, according to the directory in the stored host events.
+  A directory that no longer exists counts as a vote to stay. OpenCode events
+  carry no directory, so those conversations stay in a pooled database.
+- **Worktrees.** A conversation without a directory in a linked worktree's
+  database belongs to the project of that worktree.
+- **Verification.** `acm` commits the copy to disk, compares every row and the
+  SHA-256 hash of every offloaded file, and then deletes the source rows. You
+  can interrupt the command and run it again.
+- **Sessions in both databases.** Messages are merged in capture order, and
+  equal messages collapse. The active window keeps the widest summaries and
+  every message that they do not cover. If one message has different content in
+  the two databases, the conversation stays in both, and the command fails.
+- **Paths in summaries.** Offloaded files move, and `acm describe <file-id>`
+  shows the new path. Summary text is not rewritten, so it can name the old one.
+- **Privacy.** Moved text is not filtered again by the target's policy.
+
+The command leaves empty source databases in place. It refuses to run when a
+database has tables or columns that this version of `acm` does not know.
 
 ## Project layout
 
@@ -42,6 +121,13 @@ All state lives under `<project>/.acm/`:
 
 The `.acm/` directory is excluded from version control automatically: acm writes
 a `*` `.gitignore` into it on first use.
+
+On Unix, `acm` sets the database, its `-wal` and `-shm` files, and offloaded
+files to mode `0600`. Windows has no such mode. There, the files inherit the
+access control list of the project directory. A directory below your user profile
+is normally private to you, SYSTEM and administrators. A directory such as
+`C:\src` can be readable by other accounts, so restrict its access control list
+before you use `acm` there.
 
 ## Compaction tuning
 
@@ -96,6 +182,11 @@ additive per-item diagnostic fields.
 ## Privacy policy
 
 ACM loads `.acm-policy.toml` from the project root before opening the store.
+It also loads the file from the session's directory, from a linked worktree, and
+from every directory above them up to `$HOME`. The most restrictive combination
+applies: redaction is on if any file leaves it on, all exclusions apply, and a
+value is allowed only if every file allows it. A directory without the file has
+no effect. With `--db` or `ACM_DB`, only the policy beside that database applies.
 Secret redaction defaults on even when the file is absent; the explicit
 `redact = false` setting is required to disable it. Session, tool, structured
 path, and content-class exclusions prevent matching messages from creating

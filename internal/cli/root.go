@@ -92,9 +92,10 @@ Concepts:
   summary        A compacted span in the summary DAG.  (id prefix: sum_)
   window         The active context: recent raw messages plus summary pointers.
 
-The database is resolved from --db, then $ACM_DB, then $CLAUDE_PROJECT_DIR/.acm,
-then the nearest ancestor .acm/ directory. Run 'acm <command> --help' for full
-details on any command.`,
+The database is resolved from --db, then $ACM_DB, then the project of the session
+directory. In a git repository that is the main checkout, so linked worktrees
+share it; elsewhere it is the nearest ancestor .acm/ directory below $HOME.
+Run 'acm <command> --help' for full details on any command.`,
 		Example: `  acm init claude-code           # wire up an agent
   acm grep "auth refactor"       # search the full history
   acm compact                    # compact under the token budget
@@ -104,17 +105,10 @@ details on any command.`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load(a.opts)
-			if err != nil {
-				return err
-			}
-			a.cfg = cfg
-			a.logger = newLogger(cfg)
-			a.policy, err = privacy.Load(cfg.ProjectRoot)
-			if err != nil {
-				return err
-			}
-			return nil
+			cfg, policy, err := loadScope(a.opts)
+			// Set the logger on failure too: Execute reports the error through it.
+			a.cfg, a.policy, a.logger = cfg, policy, newLogger(cfg)
+			return err
 		},
 	}
 
@@ -146,6 +140,7 @@ details on any command.`,
 		newCompactCmd(a),
 		newPruneCmd(a),
 		newScrubCmd(a),
+		newRehomeCmd(a),
 		newPinCmd(a),
 		newCarryOverCmd(a),
 		newExpandCmd(a),

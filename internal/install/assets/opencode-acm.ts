@@ -93,6 +93,13 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+// acmEnv drops CLAUDE_PROJECT_DIR. A server started from a Claude Code terminal
+// inherits it, and acm would then use that project instead of the location.
+function acmEnv(): Record<string, string | undefined> {
+  const { CLAUDE_PROJECT_DIR: _, ...env } = process.env
+  return env
+}
+
 // runAcm runs `acm <args>` in dir with input on stdin. It resolves stdout on a
 // zero exit, or undefined on any failure, timeout, or oversized output.
 function runAcm(dir: string, args: string[], input: string): Promise<string | undefined> {
@@ -107,7 +114,7 @@ function runAcm(dir: string, args: string[], input: string): Promise<string | un
     }
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn("acm", args, { cwd: dir, stdio: ["pipe", "pipe", "ignore"] })
+      child = spawn("acm", args, { cwd: dir, env: acmEnv(), stdio: ["pipe", "pipe", "ignore"] })
     } catch {
       return finish(undefined)
     }

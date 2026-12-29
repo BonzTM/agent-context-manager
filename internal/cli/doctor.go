@@ -20,7 +20,9 @@ func newDoctorCmd(a *app) *cobra.Command {
 		Long: "Opens the resolved database (creating it if necessary), applies any pending\n" +
 			"schema migrations, runs an integrity check (PRAGMA integrity_check plus\n" +
 			"full-text index row parity), and reports the database path, project root,\n" +
-			"and schema version. Use it to verify that acm can reach and initialize a\n" +
+			"and schema version. It warns, without failing, when linked worktrees hold\n" +
+			"their own databases or this database mixes several projects; 'acm rehome'\n" +
+			"repairs both. Use it to verify that acm can reach and initialize a\n" +
 			"project's store.",
 		Example: "  acm doctor\n  acm --db /path/to/.acm/acm.db doctor",
 		Args:    cobra.NoArgs,
@@ -57,6 +59,9 @@ func newDoctorCmd(a *app) *cobra.Command {
 			fmt.Fprintf(out, "fts parity:     messages %d/%d, summaries %d/%d\n",
 				health.MessageFTSRows, health.MessageRows, health.SummaryFTSRows, health.SummaryRows)
 			printIntegrationReport(out, integration)
+			for _, warning := range a.scopeWarnings(ctx, db) {
+				fmt.Fprintln(out, "warning:        "+warning)
+			}
 			if health.OK() && len(integration.Findings) == 0 {
 				fmt.Fprintln(out, "status:         ok")
 				return nil

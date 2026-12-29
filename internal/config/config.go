@@ -4,7 +4,7 @@
 // because the host agents (Claude Code, Codex, OpenCode) launch acm with
 // inconsistent working directories. Resolution precedence and the rationale
 // live in golang/foundations/configuration.md; the DB-path precedence chain is
-// documented on resolveDBPath.
+// documented on resolveScope.
 //
 // There are no package-level globals and no init(): everything is built by Load
 // and threaded explicitly.
@@ -31,7 +31,8 @@ const (
 	// EnvLogJSON enables JSON logs when --log-json is not given.
 	EnvLogJSON = "ACM_LOG_JSON"
 	// EnvClaudeProjectDir is set by Claude Code in a spawned tool's environment
-	// and points at the project root; we trust it over the working directory.
+	// and points at the directory the session started in, which is the worktree
+	// path in a linked worktree. It is only a start directory for resolution.
 	EnvClaudeProjectDir = "CLAUDE_PROJECT_DIR"
 )
 
@@ -40,8 +41,8 @@ const (
 type Options struct {
 	// DBPath is the value of --db ("" means resolve via the precedence chain).
 	DBPath string
-	// WorkDir optionally overrides the process working directory used for the
-	// ancestor .acm/ lookup when --db, ACM_DB, and CLAUDE_PROJECT_DIR are unset.
+	// WorkDir is the directory a host reported for the session. It selects the
+	// project ahead of CLAUDE_PROJECT_DIR and the process working directory.
 	WorkDir string
 	// LogLevel is the value of --log-level ("" means env ACM_LOG_LEVEL or "info").
 	LogLevel string
@@ -56,6 +57,8 @@ type Config struct {
 	// ProjectRoot is the directory that owns the .acm state dir (informational;
 	// used to scope captured sessions and resolve relative paths).
 	ProjectRoot string
+	// PolicyDirs are the directories whose privacy policies all apply.
+	PolicyDirs []string
 	// LogLevel is the minimum slog level.
 	LogLevel slog.Level
 	// LogJSON selects JSON output (machine collection) over text (local dev).
@@ -63,10 +66,10 @@ type Config struct {
 }
 
 // Load resolves Options into a validated Config. It performs no I/O beyond
-// reading the environment and the working directory, and never creates files;
+// reading the environment, the working directory, and git metadata, and never creates files;
 // opening or migrating the database is the caller's separate, explicit step.
 func Load(opts Options) (Config, error) {
-	dbPath, projectRoot, err := resolveDBPath(opts.DBPath, opts.WorkDir)
+	cfg, err := resolveScope(opts)
 	if err != nil {
 		return Config{}, err
 	}
@@ -80,12 +83,8 @@ func Load(opts Options) (Config, error) {
 		return Config{}, err
 	}
 
-	cfg := Config{
-		DBPath:      dbPath,
-		ProjectRoot: projectRoot,
-		LogLevel:    level,
-		LogJSON:     opts.LogJSON || envBool(os.Getenv(EnvLogJSON)),
-	}
+	cfg.LogLevel = level
+	cfg.LogJSON = opts.LogJSON || envBool(os.Getenv(EnvLogJSON))
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -103,37 +102,44 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// resolveDBPath selects the SQLite database path. Precedence, highest first:
+// resolveScope selects the database and its project. Precedence, highest first:
 //
-//  1. the --db flag (flagVal),
+//  1. the --db flag (Options.DBPath),
 //  2. the ACM_DB environment variable,
-//  3. $CLAUDE_PROJECT_DIR/.acm/acm.db (Claude Code sets this for tools),
-//  4. the nearest ancestor directory of the cwd that already contains .acm,
-//  5. <cwd>/.acm/acm.db.
+//  3. the project of the start directory: Options.WorkDir (a hook payload's
+//     workspace or cwd), else CLAUDE_PROJECT_DIR, else the process cwd.
 //
-// Bare cwd is never trusted on its own (step 4 walks up first) because agents
-// invoke acm from varying directories; the same project must resolve to the
-// same database regardless of where the agent happened to be.
-func resolveDBPath(flagVal, workDir string) (dbPath, projectRoot string, err error) {
-	switch {
-	case flagVal != "":
-		dbPath, err = filepath.Abs(flagVal)
-	case os.Getenv(EnvDBPath) != "":
-		dbPath, err = filepath.Abs(os.Getenv(EnvDBPath))
-	case os.Getenv(EnvClaudeProjectDir) != "":
-		dbPath = filepath.Join(os.Getenv(EnvClaudeProjectDir), DirName, DBFileName)
-	default:
-		var root string
-		root, err = findAncestorWithDir(workDir, DirName)
+// ResolveProject maps the start directory to a project, so every session of a
+// project uses one database wherever the host happens to run acm.
+func resolveScope(opts Options) (Config, error) {
+	explicit := opts.DBPath
+	if explicit == "" {
+		explicit = os.Getenv(EnvDBPath)
+	}
+	if explicit != "" {
+		dbPath, err := filepath.Abs(explicit)
 		if err != nil {
-			return "", "", err
+			return Config{}, fmt.Errorf("config: resolve db path: %w", err)
 		}
-		dbPath = filepath.Join(root, DirName, DBFileName)
+		root := deriveProjectRoot(dbPath)
+		return Config{DBPath: dbPath, ProjectRoot: root, PolicyDirs: []string{root}}, nil
 	}
+	start, err := canonicalStartDir(envDefault(opts.WorkDir, EnvClaudeProjectDir))
 	if err != nil {
-		return "", "", fmt.Errorf("config: resolve db path: %w", err)
+		return Config{}, err
 	}
-	return dbPath, deriveProjectRoot(dbPath), nil
+	project, err := ResolveProject(start)
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{DBPath: project.DBPath(), ProjectRoot: project.Root, PolicyDirs: policyDirs(start, project.Root)}, nil
+}
+
+func envDefault(value, key string) string {
+	if value != "" {
+		return value
+	}
+	return os.Getenv(key)
 }
 
 // deriveProjectRoot returns the directory that owns the .acm dir for dbPath.
@@ -145,48 +151,6 @@ func deriveProjectRoot(dbPath string) string {
 		return filepath.Dir(parent)
 	}
 	return parent
-}
-
-const maxAncestorHops = 256
-
-// findAncestorWithDir walks up from startDir (or the process working directory
-// when startDir is empty) looking for a directory that already contains a child
-// directory named name. It returns that ancestor, or the starting directory
-// itself if none is found before the filesystem root.
-func findAncestorWithDir(startDir, name string) (string, error) {
-	cwd, err := resolveStartDir(startDir)
-	if err != nil {
-		return "", err
-	}
-	dir := cwd
-	for range maxAncestorHops {
-		if info, statErr := os.Stat(filepath.Join(dir, name)); statErr == nil && info.IsDir() {
-			return dir, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			// Reached the filesystem root without a hit: default to cwd so a
-			// fresh project gets its .acm created alongside where acm was run.
-			return cwd, nil
-		}
-		dir = parent
-	}
-	return cwd, nil
-}
-
-func resolveStartDir(startDir string) (string, error) {
-	if startDir == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", fmt.Errorf("getwd: %w", err)
-		}
-		return cwd, nil
-	}
-	abs, err := filepath.Abs(startDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve workdir: %w", err)
-	}
-	return abs, nil
 }
 
 func parseLevel(s string) (slog.Level, error) {

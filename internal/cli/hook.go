@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/spf13/cobra"
 
 	"github.com/bonztm/agent-context-manager/internal/agents"
-	"github.com/bonztm/agent-context-manager/internal/config"
 	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/engine"
 	"github.com/bonztm/agent-context-manager/internal/privacy"
@@ -74,7 +72,7 @@ func (options *hookOptions) run(a *app, cmd *cobra.Command, args []string) error
 	if err != nil {
 		return err
 	}
-	if wErr := a.applyHookWorkDir(agent, payload); wErr != nil {
+	if wErr := a.applyHookWorkDir(payload); wErr != nil {
 		return wErr
 	}
 	request, err := agents.Capture(agent, options.event, payload)
@@ -130,40 +128,6 @@ func (options *hookOptions) captureRequest(stdin io.Reader, args []string) (core
 	}
 	request, err := agents.Capture(agent, options.event, payload)
 	return agent, request, err
-}
-
-func (a *app) applyHookWorkDir(agent core.Agent, payload []byte) error {
-	if agent != core.AgentAntigravity {
-		return nil
-	}
-	workDir := agents.HookWorkDir(payload)
-	if !isExistingDir(workDir) {
-		return nil
-	}
-	opts := a.opts
-	opts.WorkDir = workDir
-	cfg, err := config.Load(opts)
-	if err != nil {
-		return err
-	}
-	if cfg.DBPath == a.cfg.DBPath && cfg.ProjectRoot == a.cfg.ProjectRoot {
-		return nil
-	}
-	policy, err := privacy.Load(cfg.ProjectRoot)
-	if err != nil {
-		return err
-	}
-	a.cfg = cfg
-	a.policy = policy
-	return nil
-}
-
-func isExistingDir(path string) bool {
-	if path == "" {
-		return false
-	}
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 func (options *hookOptions) handleRecall(ctx context.Context, a *app, cmd *cobra.Command, sq *store.SQLite, agent core.Agent, request core.IngestRequest) (bool, error) {

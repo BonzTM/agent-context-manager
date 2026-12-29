@@ -136,7 +136,7 @@ func TestCaptureNeverStoresSecretsOnAnyHost(t *testing.T) {
 			for _, event := range events {
 				runACM(t, dbPath, mustJSON(t, event.payload), "hook", "--agent", agent, "--event", event.name)
 			}
-			assertStored(t, dbPath, len(events))
+			assertScrubStored(t, dbPath, len(events))
 			assertRawIsJSON(t, dbPath)
 			assertNoSecretBytes(t, root)
 		})
@@ -154,7 +154,7 @@ func TestIngestNeverStoresSecretsForOpenCode(t *testing.T) {
 			map[string]any{"role": "tool", "content": secret, "tool_name": "run password=" + scrubMarker + "4", "raw": mustJSON(t, map[string]string{"o": secret})},
 		},
 	}), "ingest")
-	assertStored(t, dbPath, 2)
+	assertScrubStored(t, dbPath, 2)
 	compactWithOffload(t, dbPath)
 	if files, err := filepath.Glob(filepath.Join(root, "files", "*", "*.txt")); err != nil || len(files) == 0 {
 		t.Fatalf("no offloaded file to check: %v %v", files, err)
@@ -195,7 +195,7 @@ func queryStrings(t *testing.T, dbPath, query string, args ...any) []string {
 	return values
 }
 
-func assertStored(t *testing.T, dbPath string, atLeast int) {
+func assertScrubStored(t *testing.T, dbPath string, atLeast int) {
 	t.Helper()
 	if got := len(queryStrings(t, dbPath, "SELECT id FROM messages WHERE content LIKE '%[REDACTED:%'")); got < atLeast {
 		t.Fatalf("messages with a redaction marker = %d, want at least %d", got, atLeast)

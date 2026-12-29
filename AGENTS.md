@@ -61,7 +61,7 @@ A new package needs a row here, a rule in `.golangci.yml` and a `boundaryprobe/p
 | OpenCode plugin | `internal/install/assets/opencode-acm.ts`, `internal/opencode/` | the replay events in `internal/install/testdata/` |
 | host installation | `internal/install/`, `internal/agents/init.go` | `internal/cli/doctor_integration.go`, `docs/integrations.md` |
 | compaction, summaries | `internal/engine/`, `internal/summarize/` | `docs/architecture.md` |
-| table, query, migration | `internal/store/` | a new file in `internal/store/migrations/`, `CHANGELOG.md` |
+| table, query, migration | `internal/store/` | a new file in `internal/store/migrations/`, `internal/store/rehome_schema.go`, `CHANGELOG.md` |
 | redaction, exclusion, retention | `internal/privacy/`, `internal/cli/prune.go` | `docs/security-and-privacy.md`, negative tests |
 | flag, variable, default | `internal/config/`, `internal/cli/root.go` | `docs/configuration.md`, `.env.example` |
 | dependency or tool | `go.mod` or `tools/go.mod` | [ADR 0004](docs/adr/0004-separate-tools-module.md) |

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -325,7 +326,12 @@ func readBoundedConfig(path string) ([]byte, error) {
 	return content, nil
 }
 
+// permissionFindings checks owner-only modes. Windows reports synthetic modes
+// and protects the files by inherited ACLs, so there is nothing to compare.
 func permissionFindings(dbPath string) []string {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	var findings []string
 	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
 		info, err := os.Stat(path)

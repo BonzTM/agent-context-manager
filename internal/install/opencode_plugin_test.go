@@ -12,8 +12,10 @@ import (
 )
 
 // fakeAcm records each invocation as "<args>\t<stdin>" and answers
-// opencode-context with a fixed plan.
+// opencode-context with a fixed plan. It fails when the plugin lets another
+// project's CLAUDE_PROJECT_DIR through or runs it outside the location.
 const fakeAcm = `#!/bin/sh
+if [ -n "$CLAUDE_PROJECT_DIR" ] || [ "$(basename "$PWD")" != project ]; then exit 3; fi
 input=$(cat)
 printf '%s\t%s\n' "$*" "$input" >> "$ACM_FAKE_LOG"
 if [ "$1" = "opencode-context" ]; then cat "$ACM_FAKE_PLAN"; fi
@@ -74,7 +76,7 @@ func runReplay(t *testing.T) ([]replayCall, replayOutput) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bun, harness, pluginPath, events, project)
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"ACM_FAKE_LOG="+logPath, "ACM_FAKE_PLAN="+planPath)
+		"ACM_FAKE_LOG="+logPath, "ACM_FAKE_PLAN="+planPath, "CLAUDE_PROJECT_DIR="+tmp)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("replay failed: %v\n%s", err, out)
