@@ -114,7 +114,7 @@ type jsonWalker struct {
 }
 
 func (r *redactor) json(document string, depth int) string {
-	walker := &jsonWalker{redactor: r, splicer: splicer{source: document}, depth: depth}
+	walker := &jsonWalker{redactor: r, source: document, depth: depth}
 	for index := 0; index < len(document); {
 		index = walker.token(index)
 	}
