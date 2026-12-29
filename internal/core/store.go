@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Sentinel errors returned by Store implementations. Callers match with
@@ -33,7 +34,7 @@ type ConversationInput struct {
 	Title     string
 }
 
-// MessageInput is the append payload for AppendMessage. TokenCount is supplied
+// MessageInput is the append payload for one message. TokenCount is supplied
 // by the caller (the service computes it via the token counter) so the store
 // stays free of counting policy.
 type MessageInput struct {
@@ -44,6 +45,63 @@ type MessageInput struct {
 	ToolName       string
 	ExternalID     string
 	Raw            string
+	Origin         Origin // empty means OriginUnknown
+	AgentID        string
+	TurnID         string
+	EventAt        time.Time // orders the message; zero falls back to CapturedAt
+	CapturedAt     time.Time // zero means the store clock
+	Slot           SlotKind
+	FinalSlotID    string
+}
+
+// SlotKind says what a message's external ID identifies.
+type SlotKind int
+
+// Slot kinds. A zero SlotKind is the ordinary case.
+const (
+	// SlotEvent means the external ID identifies one host event.
+	SlotEvent SlotKind = iota
+	// SlotTurn means the external ID names a position in a turn (its prompt or
+	// its final answer), which a host can fill more than once and can report
+	// through more than one channel. Equal text in the same turn is the same
+	// message; different text is a different message.
+	SlotTurn
+)
+
+// OriginHint is host evidence about the origin of an already captured prompt.
+// Empty Content applies to every prompt of the turn.
+type OriginHint struct {
+	TurnID  string
+	Content string
+	Origin  Origin
+	EventAt time.Time
+}
+
+// TranscriptCursor records how far a host transcript has been read. Offset
+// counts uncompressed bytes. Fingerprint hashes the bytes just before Offset, so
+// a truncated or replaced file is detected and a moved copy is not. State is
+// opaque parser state at Offset.
+type TranscriptCursor struct {
+	Path        string
+	Offset      int64
+	Fingerprint string
+	State       string
+}
+
+// BatchInput is an atomic append: messages, origin evidence, and the transcript
+// position they were read from commit together or not at all.
+type BatchInput struct {
+	ConversationID string
+	Messages       []MessageInput
+	OriginHints    []OriginHint
+	Cursor         *TranscriptCursor
+	DryRun         bool // report the outcome, then roll back
+}
+
+// AppendOutcome is the stored row for one input and whether it was new.
+type AppendOutcome struct {
+	Message Message
+	Created bool
 }
 
 // SearchQuery parameterizes SearchMessages. An empty ConversationID searches
@@ -88,6 +146,10 @@ type Store interface {
 	// AppendMessage appends a message, returning it and whether it was newly
 	// created (false means an identical message already existed — idempotent).
 	AppendMessage(ctx context.Context, in MessageInput) (msg Message, created bool, err error)
+	// AppendBatch appends messages in one transaction and returns one outcome per
+	// input, in order. A message whose event time precedes stored messages is
+	// placed before them, but never before a summarized message.
+	AppendBatch(ctx context.Context, in BatchInput) ([]AppendOutcome, error)
 	// GetMessage loads a message by ID.
 	GetMessage(ctx context.Context, id string) (Message, error)
 	// ListMessages returns messages in a conversation with seq greater than

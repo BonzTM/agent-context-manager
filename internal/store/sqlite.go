@@ -25,7 +25,7 @@ import (
 
 	// modernc.org/sqlite registers the pure-Go "sqlite" driver, so acm builds
 	// with CGO_ENABLED=0 and ships a static binary (no libsqlite3, no cgo).
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // maxConns caps the pool at a single connection. SQLite allows one writer at a
@@ -36,6 +36,9 @@ const maxConns = 1
 // pingTimeout bounds the connectivity check so Open fails fast rather than
 // hanging on a wedged filesystem.
 const pingTimeout = 5 * time.Second
+
+// busyRetryDelay spaces connection attempts while another process holds the lock.
+const busyRetryDelay = 10 * time.Millisecond
 
 // DB is an open handle to an acm SQLite database. It wraps the *sql.DB pool and
 // is safe for concurrent use by the standard library's connection pool.
@@ -80,7 +83,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 
 	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	if err := sqldb.PingContext(pingCtx); err != nil {
+	if err := pingUntilFree(pingCtx, sqldb); err != nil {
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("store: ping sqlite: %w", err)
 	}
@@ -91,6 +94,25 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		}
 	}
 	return &DB{sql: sqldb, path: path}, nil
+}
+
+// pingUntilFree connects, retrying while the database is locked. SQLite does not
+// apply the busy timeout to the switch to WAL mode, so parallel hooks that open a
+// new database would otherwise fail at once and lose their capture.
+func pingUntilFree(ctx context.Context, db *sql.DB) error {
+	const sqliteBusy = 5
+	for {
+		err := db.PingContext(ctx)
+		var sqliteErr *sqlite.Error
+		if err == nil || !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqliteBusy {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(busyRetryDelay):
+		}
+	}
 }
 
 func secureDatabaseFile(path string) error {

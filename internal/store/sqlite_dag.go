@@ -354,6 +354,9 @@ func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string,
 			return fmt.Errorf("store: insert context item: %w", iErr)
 		}
 	}
+	if hErr := releaseWindowAfterGap(ctx, tx, conversationID, items); hErr != nil {
+		return hErr
+	}
 	if cErr := tx.Commit(); cErr != nil {
 		return fmt.Errorf("store: commit: %w", cErr)
 	}

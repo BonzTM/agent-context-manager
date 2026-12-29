@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,5 +161,79 @@ func TestDescribeMissingReturnsNotFound(t *testing.T) {
 	_, err := svc.DescribeMessage(ctx, "msg_does_not_exist")
 	if !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("err = %v, want errors.Is core.ErrNotFound (the sentinel must survive wrapping)", err)
+	}
+}
+
+// stubPolicy redacts "secret" and rejects any request containing "poison".
+type stubPolicy struct{}
+
+func (stubPolicy) Apply(req core.IngestRequest) (core.IngestRequest, core.PolicyDecision, error) {
+	out := req
+	out.Messages = nil
+	for _, m := range req.Messages {
+		if strings.Contains(m.Content, "poison") {
+			return req, core.PolicyDecision{}, errors.New("too many redactions")
+		}
+		m.Content = strings.ReplaceAll(m.Content, "secret", "[R]")
+		out.Messages = append(out.Messages, m)
+	}
+	return out, core.PolicyDecision{}, nil
+}
+
+func newPolicyService(t *testing.T) (*core.Service, *store.SQLite) {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "acm.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.MigrateUp(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	sq := store.NewSQLite(db, core.SystemClock{})
+	return core.NewService(sq, core.SystemClock{}, tokens.Heuristic{}, nil, stubPolicy{}), sq
+}
+
+// One message the policy cannot process must not stop a transcript for good.
+func TestIngestWithCursorSkipsOnlyRejectedMessages(t *testing.T) {
+	svc, sq := newPolicyService(t)
+	req := core.IngestRequest{Agent: core.AgentClaude, SessionID: "s", Messages: []core.IngestMessage{
+		{Role: core.RoleAssistant, Content: "one", ExternalID: "a1"},
+		{Role: core.RoleAssistant, Content: "poison", ExternalID: "a2"},
+		{Role: core.RoleTool, Content: "three", ExternalID: "t1"},
+	}}
+	if _, err := svc.Ingest(t.Context(), req); err == nil {
+		t.Fatal("a direct ingest must report the policy failure")
+	}
+	req.Cursor = &core.TranscriptCursor{Path: "/t", Offset: 7}
+	res, err := svc.Ingest(t.Context(), req)
+	if err != nil || res.Appended != 2 || res.Excluded != 1 {
+		t.Fatalf("result = %+v err=%v, want 2 appended and 1 excluded", res, err)
+	}
+	cursor, err := sq.TranscriptCursor(t.Context(), res.ConversationID, "/t")
+	if err != nil || cursor.Offset != 7 {
+		t.Fatalf("cursor = %+v err=%v, want offset 7", cursor, err)
+	}
+}
+
+func TestOriginHintMatchesARedactedPrompt(t *testing.T) {
+	svc, sq := newPolicyService(t)
+	res, err := svc.Ingest(t.Context(), core.IngestRequest{
+		Agent: core.AgentClaude, SessionID: "s",
+		Messages: []core.IngestMessage{
+			{Role: core.RoleUser, Content: "use secret", ExternalID: "p:input:0", TurnID: "p", Slot: core.SlotTurn},
+			{Role: core.RoleUser, Content: "other", ExternalID: "p:input:0", TurnID: "p", Slot: core.SlotTurn},
+		},
+		OriginHints: []core.OriginHint{{TurnID: "p", Content: "use secret", Origin: core.OriginHuman}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := sq.ListMessages(t.Context(), res.ConversationID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 || messages[0].Origin != core.OriginHuman || messages[1].Origin != core.OriginUnknown {
+		t.Fatalf("messages = %+v, want only the matching prompt labelled human", messages)
 	}
 }

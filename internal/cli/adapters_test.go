@@ -117,7 +117,7 @@ func TestRecallCandidateLimitsAndFlagBounds(t *testing.T) {
 		t.Fatalf("small candidate limits = %d/%d, want total 10 with 2 summaries", messages, summaries)
 	}
 	options := &hookOptions{agentStr: "codex", event: agents.EventUserPromptSubmit, recall: agents.MaxRecallItems + 1}
-	if _, _, err := options.captureRequest(strings.NewReader(`{}`), nil); err == nil || !strings.Contains(err.Error(), "between 0 and") {
+	if _, _, err := options.validateAndRead(strings.NewReader(`{}`), nil); err == nil || !strings.Contains(err.Error(), "between 0 and") {
 		t.Fatalf("invalid recall limit error = %v", err)
 	}
 }

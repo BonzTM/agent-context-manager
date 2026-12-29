@@ -56,6 +56,12 @@ func IdentityHash(externalID, role, content, raw string) string {
 	return digest(role, content)
 }
 
+// SlotContentID qualifies a turn-slot external ID with its content, so a slot
+// that a host fills twice keeps both messages. Pass content after redaction.
+func SlotContentID(externalID, content string) string {
+	return externalID + ":" + digest(strings.TrimSpace(content))[:idLen]
+}
+
 func hashID(prefix string, parts ...string) string {
 	return prefix + "_" + digest(parts...)[:idLen]
 }

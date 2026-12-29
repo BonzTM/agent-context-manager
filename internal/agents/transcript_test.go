@@ -2,6 +2,7 @@ package agents
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +16,12 @@ const oneTurnRollout = `{"type":"event_msg","payload":{"type":"task_started","tu
 {"type":"response_item","payload":{"type":"message","role":"assistant","id":"a1","content":[{"type":"output_text","text":"compressed answer"}]}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}
 `
+
+// readWhole reads a transcript from the start.
+func readWhole(agent core.Agent, path string) ([]core.IngestMessage, TranscriptReport, error) {
+	batch, err := ReadTranscript(agent, TranscriptSource{Path: path}, core.TranscriptCursor{}, math.MaxInt64)
+	return batch.Messages, batch.Report, err
+}
 
 func writeZstd(t *testing.T, path, content string) {
 	t.Helper()
@@ -36,7 +43,7 @@ func assertOneTurn(t *testing.T, messages []core.IngestMessage, err error) {
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if len(messages) != 1 || messages[0].ExternalID != "turn-1" || messages[0].Content != "compressed answer" {
+	if len(messages) != 1 || messages[0].ExternalID != "a1" || messages[0].FinalSlotID != "turn-1" || messages[0].Content != "compressed answer" {
 		t.Fatalf("unexpected messages: %+v", messages)
 	}
 }
@@ -45,7 +52,7 @@ func TestCodexRolloutReadsCompressedCopy(t *testing.T) {
 	recorded := filepath.Join(t.TempDir(), "sessions", "2026", "06", "25", "rollout-x.jsonl")
 	writeZstd(t, recorded+".zst", oneTurnRollout)
 
-	messages, _, err := ReconcileTranscriptAssistant(core.AgentCodex, recorded)
+	messages, _, err := readWhole(core.AgentCodex, recorded)
 	assertOneTurn(t, messages, err)
 }
 
@@ -54,14 +61,14 @@ func TestCodexRolloutReadsArchivedCopy(t *testing.T) {
 	recorded := filepath.Join(home, "sessions", "2026", "06", "25", "rollout-x.jsonl")
 	writeZstd(t, filepath.Join(home, "archived_sessions", "rollout-x.jsonl.zst"), oneTurnRollout)
 
-	messages, _, err := ReconcileTranscriptAssistant(core.AgentCodex, recorded)
+	messages, _, err := readWhole(core.AgentCodex, recorded)
 	assertOneTurn(t, messages, err)
 }
 
 func TestMissingRolloutWrapsNotExist(t *testing.T) {
 	recorded := filepath.Join(t.TempDir(), "sessions", "2026", "06", "25", "gone.jsonl")
 
-	_, _, err := ReconcileTranscriptAssistant(core.AgentCodex, recorded)
+	_, _, err := readWhole(core.AgentCodex, recorded)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want os.ErrNotExist", err)
 	}
@@ -73,7 +80,7 @@ func TestCorruptCompressedRolloutIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := ReconcileTranscriptAssistant(core.AgentCodex, recorded)
+	_, _, err := readWhole(core.AgentCodex, recorded)
 	if err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want a read error that is not os.ErrNotExist", err)
 	}
@@ -83,7 +90,7 @@ func TestClaudeTranscriptHasNoCodexFallbacks(t *testing.T) {
 	recorded := filepath.Join(t.TempDir(), "transcript.jsonl")
 	writeZstd(t, recorded+".zst", oneTurnRollout)
 
-	_, _, err := ReconcileTranscriptAssistant(core.AgentClaude, recorded)
+	_, _, err := readWhole(core.AgentClaude, recorded)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want os.ErrNotExist", err)
 	}
@@ -109,7 +116,7 @@ not valid json
 		t.Fatal(err)
 	}
 
-	messages, report, err := ReconcileTranscriptAssistant(core.AgentAntigravity, compact)
+	messages, report, err := readWhole(core.AgentAntigravity, compact)
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
@@ -128,7 +135,7 @@ func TestAntigravityTranscriptFallsBackToCompactCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	messages, _, err := ReconcileTranscriptAssistant(core.AgentAntigravity, compact)
+	messages, _, err := readWhole(core.AgentAntigravity, compact)
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
