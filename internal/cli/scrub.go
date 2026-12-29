@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -19,10 +20,14 @@ const (
 	scrubBatchRows    = 500
 	scrubBatchBytes   = 8 << 20
 	scrubBatchRetries = 3
+	progressInterval  = 5 * time.Second
+	activeWindow      = 5 * time.Minute
+	hookBusyWait      = 5 * time.Second // the store's busy timeout
+	vacuumCopies      = 2
 )
 
 func newScrubCmd(a *app) *cobra.Command {
-	var apply bool
+	var apply, allowActive bool
 	var backup string
 	cmd := &cobra.Command{
 		Use:     "scrub",
@@ -31,10 +36,12 @@ func newScrubCmd(a *app) *cobra.Command {
 		Long: "Scans stored messages, summaries, titles, search indexes and offloaded files\n" +
 			"with the project's current redaction rules. The default is a dry run. The output\n" +
 			"holds only counts per table and class, never a value.\n\n" +
-			"WARNING: --apply cannot be undone. Stop your agents first: the final rebuild\n" +
-			"locks the database, and a hook that fires during that time can lose its message.\n" +
-			"The rebuild needs free disk space of about twice the database size.\n\n" +
-			"--apply rewrites matches in place, keeps message ids, rebuilds the search\n" +
+			"WARNING: --apply cannot be undone. Stop your agents first: the final VACUUM\n" +
+			"locks the database, and a hook waits only 5 seconds before it loses its message.\n" +
+			"--apply refuses to run after a capture in the last 5 minutes, unless you pass\n" +
+			"--allow-active. All other steps take short locks. VACUUM needs free disk space\n" +
+			"of about twice the database size.\n\n" +
+			"--apply rewrites matches in place, keeps message ids, cleans the search\n" +
 			"indexes, and rewrites the database file so that old bytes are gone from it.\n" +
 			"An interrupted run continues where it stopped.\n\n" +
 			"No backup is made, because a backup would keep the secrets. Use --backup to make\n" +
@@ -46,10 +53,12 @@ func newScrubCmd(a *app) *cobra.Command {
 			if backup != "" && !apply {
 				return errors.New("scrub: --backup requires --apply")
 			}
-			return runScrub(cmd, a, apply, backup)
+			s := &scrubber{app: a, policy: a.policy, apply: apply, allowActive: allowActive, out: cmd.OutOrStdout()}
+			return runScrub(cmd, s, backup)
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "rewrite stored data (default: dry run)")
+	cmd.Flags().BoolVar(&allowActive, "allow-active", false, "with --apply: run although an agent captured a message recently")
 	cmd.Flags().StringVar(&backup, "backup", "", "with --apply: first write a database copy, which still holds the secrets, to this path")
 	return cmd
 }
@@ -60,10 +69,14 @@ type scrubber struct {
 	store  *store.SQLite
 	policy *privacy.Policy
 	apply  bool
-	out    io.Writer
+	// allowActive skips the check for a recent capture.
+	allowActive  bool
+	out          io.Writer
+	lastProgress time.Time
 }
 
-func runScrub(cmd *cobra.Command, a *app, apply bool, backup string) error {
+func runScrub(cmd *cobra.Command, s *scrubber, backup string) error {
+	a := s.app
 	if !a.policy.RedactionEnabled() {
 		return fmt.Errorf("scrub: %s sets redact = false, so there are no rules to apply", privacy.FileName)
 	}
@@ -73,15 +86,20 @@ func runScrub(cmd *cobra.Command, a *app, apply bool, backup string) error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
+	s.store = sq
+	if s.apply {
+		if pErr := s.preflight(ctx); pErr != nil {
+			return fmt.Errorf("scrub: nothing changed: %w", pErr)
+		}
+	}
 	if backup != "" {
 		if bErr := backupDatabase(ctx, db, backup); bErr != nil {
 			return bErr
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "backup=%s (WARNING: it still holds the secrets; offloaded files are not in it)\n", backup)
 	}
-	s := &scrubber{app: a, store: sq, policy: a.policy, apply: apply, out: cmd.OutOrStdout()}
 	if err := s.run(ctx); err != nil {
-		if apply {
+		if s.apply {
 			return fmt.Errorf("scrub: incomplete, run it again to continue: %w", err)
 		}
 		return fmt.Errorf("scrub: %w", err)
@@ -114,17 +132,66 @@ func (s *scrubber) run(ctx context.Context) error {
 }
 
 // finalize always runs with --apply, even without a match: an earlier
-// interrupted run or a prune can have left old text in free pages.
+// interrupted run or a prune can have left old text in free pages. The cursor
+// goes last, so a refusal here does not cost another scan.
 func (s *scrubber) finalize(ctx context.Context) error {
-	s.app.logger.Info("scrub: rebuilding search indexes")
-	if err := s.store.RebuildSearchIndexes(ctx); err != nil {
+	s.app.logger.Info("scrub: cleaning search indexes")
+	if err := s.store.PurgeSearchIndexes(ctx); err != nil {
 		return err
 	}
-	if err := s.store.ClearScrubCursor(ctx); err != nil {
+	if err := s.preflight(ctx); err != nil {
 		return err
 	}
-	s.app.logger.Info("scrub: rewriting the database file")
-	return s.store.EraseFreedBytes(ctx)
+	s.app.logger.Warn("scrub: VACUUM locks the database now; a hook waits at most 5s and then loses its message")
+	start := time.Now()
+	if err := s.store.EraseFreedBytes(ctx); err != nil {
+		return err
+	}
+	s.reportLock(time.Since(start))
+	return s.store.ClearScrubCursor(ctx)
+}
+
+func (s *scrubber) reportLock(locked time.Duration) {
+	fmt.Fprintf(s.out, "database locked for %s by the final VACUUM\n", locked.Round(time.Millisecond))
+	if locked >= hookBusyWait {
+		fmt.Fprintf(s.out, "WARNING: hooks wait only %s, so a message captured in that time can be missing.\n", hookBusyWait)
+	}
+}
+
+// preflight refuses --apply while an agent is active or the disk is too full.
+func (s *scrubber) preflight(ctx context.Context) error {
+	if !s.allowActive {
+		last, err := s.store.LastActivity(ctx)
+		if err != nil {
+			return err
+		}
+		if age := clock.Now().Sub(last); age < activeWindow {
+			return fmt.Errorf("an agent captured a message %s ago; stop your agents and wait %s, or pass --allow-active and accept that a hook can lose its message during VACUUM",
+				age.Round(time.Second), activeWindow)
+		}
+	}
+	live, err := s.store.LiveBytes(ctx)
+	if err != nil {
+		return err
+	}
+	free, known, err := freeDiskBytes(filepath.Dir(s.app.cfg.DBPath))
+	if err != nil {
+		return fmt.Errorf("check free disk space: %w", err)
+	}
+	if !known {
+		s.app.logger.Warn("scrub: free disk space cannot be checked on this platform", "needed_bytes", vacuumCopies*live)
+		return nil
+	}
+	return checkDiskSpace(live, free)
+}
+
+// checkDiskSpace needs room for the temporary copy and for the WAL
+// (https://www.sqlite.org/lang_vacuum.html).
+func checkDiskSpace(live int64, free uint64) error {
+	if needed := uint64(max(live, 0)) * vacuumCopies; free < needed {
+		return fmt.Errorf("VACUUM needs about %d MiB of free disk space, and %d MiB is free", needed>>20, free>>20)
+	}
+	return nil
 }
 
 func (s *scrubber) summarize(matched int) error {
@@ -207,13 +274,28 @@ func (s *scrubber) resumePoint(ctx context.Context, targets []store.ScrubTarget)
 
 func (s *scrubber) scrubTable(ctx context.Context, target store.ScrubTarget, after int64) (scrubTally, error) {
 	var tally scrubTally
+	total, err := s.store.LastRowID(ctx, target)
+	if err != nil {
+		return tally, err
+	}
 	for {
 		last, done, err := s.scrubBatch(ctx, target, after, &tally)
 		if err != nil || done {
 			return tally, err
 		}
 		after = last
+		s.progress(target.Table, last, total, tally)
 	}
+}
+
+// progress logs counts to stderr, at most once per interval.
+func (s *scrubber) progress(table string, row, total int64, tally scrubTally) {
+	now := time.Now()
+	if now.Sub(s.lastProgress) < progressInterval {
+		return
+	}
+	s.lastProgress = now
+	s.app.logger.Info("scrub: progress", "table", table, "row", row, "last_row", total, "matched", tally.matched)
 }
 
 // scrubBatch processes one batch. It reads and inspects without a lock, and

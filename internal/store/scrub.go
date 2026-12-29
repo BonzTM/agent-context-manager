@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ErrScrubConflict means a row changed or disappeared between the read and the
@@ -16,6 +17,7 @@ var ErrScrubConflict = errors.New("store: row changed during scrub")
 const (
 	scrubBusyTimeoutMillis = 60_000
 	scrubCursorKey         = "scrub_cursor"
+	mergeStepPages         = 1000
 )
 
 // ScrubTarget names one table whose text a scrub inspects. Row identity is the
@@ -212,19 +214,67 @@ func (s *SQLite) PrepareScrub(ctx context.Context) error {
 	return nil
 }
 
-// RebuildSearchIndexes regenerates both full-text indexes from their stored
-// text. An FTS5 update only marks old terms as deleted, so a rebuild is what
-// removes them.
-func (s *SQLite) RebuildSearchIndexes(ctx context.Context) error {
+// PurgeSearchIndexes merges each full-text index into one segment. An FTS5
+// update only marks old terms as deleted, and a full merge is what drops them.
+// It works in small steps, so captures continue in between. A negative page
+// count starts a full merge and a positive one continues it; a step that
+// changes fewer than two rows had nothing left to do
+// (https://www.sqlite.org/fts5.html#the_merge_command).
+func (s *SQLite) PurgeSearchIndexes(ctx context.Context) error {
 	for _, statement := range []string{
-		"INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')",
-		"INSERT INTO summaries_fts (summaries_fts) VALUES ('rebuild')",
+		"INSERT INTO messages_fts (messages_fts, rank) VALUES ('merge', ?)",
+		"INSERT INTO summaries_fts (summaries_fts, rank) VALUES ('merge', ?)",
 	} {
-		if _, err := s.db.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("store: rebuild search index: %w", err)
+		for pages, done := -mergeStepPages, false; !done; pages = mergeStepPages {
+			var err error
+			if done, err = s.mergeStep(ctx, statement, pages); err != nil {
+				return fmt.Errorf("store: merge search index: %w", err)
+			}
 		}
 	}
 	return nil
+}
+
+func (s *SQLite) mergeStep(ctx context.Context, statement string, pages int) (done bool, err error) {
+	var before, after int64
+	if err := s.db.QueryRowContext(ctx, "SELECT total_changes()").Scan(&before); err != nil {
+		return false, err
+	}
+	if _, err := s.db.ExecContext(ctx, statement, pages); err != nil {
+		return false, err
+	}
+	if err := s.db.QueryRowContext(ctx, "SELECT total_changes()").Scan(&after); err != nil {
+		return false, err
+	}
+	return after-before < 2, nil
+}
+
+// LastActivity returns when a message was last captured; it is zero for an
+// empty database.
+func (s *SQLite) LastActivity(ctx context.Context) (time.Time, error) {
+	var latest sql.NullString
+	if err := s.db.QueryRowContext(ctx, "SELECT MAX(updated_at) FROM conversations").Scan(&latest); err != nil {
+		return time.Time{}, fmt.Errorf("store: read last activity: %w", err)
+	}
+	if !latest.Valid {
+		return time.Time{}, nil
+	}
+	return parseTime(latest.String)
+}
+
+// LiveBytes returns the size that the database file has after VACUUM.
+func (s *SQLite) LiveBytes(ctx context.Context) (int64, error) {
+	var bytes int64
+	err := s.db.QueryRowContext(ctx, `SELECT (page_count - freelist_count) * page_size
+FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&bytes)
+	return bytes, wrapLifecycleError(err, "read database size")
+}
+
+// LastRowID returns the highest rowid of a target, to report progress against.
+func (s *SQLite) LastRowID(ctx context.Context, target ScrubTarget) (int64, error) {
+	var last int64
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(rowid), 0) FROM "+target.Table).Scan(&last)
+	return last, wrapLifecycleError(err, "read last row of "+target.Table)
 }
 
 // EraseFreedBytes removes old bytes from the database file and its WAL: it

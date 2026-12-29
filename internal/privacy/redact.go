@@ -115,6 +115,7 @@ func (r *redactor) plain(value string) string {
 	value = r.urlCredentials(value)
 	value = r.commandCredentials(value)
 	value = r.flagValues(value)
+	value = r.netrcPasswords(value)
 	value = r.markupValues(value)
 	value = r.namedValues(value)
 	return r.assignments(value)
@@ -173,7 +174,7 @@ func (s *splicer) result() string {
 
 // detectorRevision changes when detection finds more than it did before, so an
 // interrupted scrub starts over instead of trusting work by older rules.
-const detectorRevision = "1"
+const detectorRevision = "2"
 
 // Fingerprint identifies the rules that decide what is redacted.
 func (policy *Policy) Fingerprint() string {
