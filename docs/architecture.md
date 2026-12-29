@@ -56,6 +56,13 @@ Every node records **lossless pointers** — `summary_messages` links a leaf to 
 source messages; `summary_parents` links a condensed node to its children — so any
 node can be walked back to the verbatim originals.
 
+A node's ID derives from its sources, not from its text. The text can therefore
+be regenerated in place without breaking a pointer. Every node records what
+produced it: `summarizer`, `model`, and `quality`, an ordered rank of 0 unknown,
+1 truncated preview, 2 extractive, and 3 model. Nodes from releases before this
+record are ranked 1 when their fixed header identifies the earlier deterministic
+summarizer, and 0 otherwise, because they may be model summaries.
+
 ### Compaction loop
 
 Compaction is governed by a two-threshold token budget over the active window:
@@ -71,22 +78,110 @@ The most recent messages (the **fresh tail**) are never compacted.
 OpenCode's owning adapter invokes the same bounded loop before each prompt even
 below the soft threshold, folding every eligible older message so the outgoing
 array can be represented by summary roots plus the protected raw tail. Claude
-Code and Codex retain the threshold-triggered behavior because their hooks
-cannot replace the host message array.
+Code, Codex, and Antigravity retain the threshold-triggered behavior because
+their hooks cannot replace the host message array.
 
-### Escalating summarization
+The budget defaults to a 200,000-token window. `engine.Config.ForSession` accepts
+the window a host reports for one session:
 
-Each summary is produced under a size guard, so a summary is never larger than its
-input:
+| Host | Who owns the window | Effect of a reported window |
+|---|---|---|
+| OpenCode | acm | It becomes the budget. |
+| Claude Code, Codex, Antigravity | the host | A smaller window lowers the budget. A larger one changes nothing. |
+
+On a host-owned window a larger budget would only delay the summaries that recall
+and carry-over read. It could not give the host more context, because the host
+never sends acm's window. A smaller budget does help: summaries then exist before
+the host discards the turns.
+
+A window pass reads metadata in one query and loads message text only for the
+spans it folds. A pass that changes nothing writes nothing.
+
+### Summaries
+
+Compaction is lossy for the reader even when the store is lossless, so the
+summarizer decides what an agent believes about its own past. Three findings shape
+it:
+
+- CliffCompaction ([arXiv 2609.26779](https://arxiv.org/abs/2609.26779)) truncates
+  or drops content, "never rephrasing or rewriting it", and never compacts a
+  compaction.
+- The Compaction Cliff ([arXiv 2608.22752](https://arxiv.org/abs/2608.22752))
+  shows safety rules eroding when every kind of content is compressed alike, and
+  keeps rules verbatim through type-specific retention.
+- CompAct-Bench ([arXiv 2611.25673](https://arxiv.org/abs/2611.25673)) finds
+  failures from distorted task state, such as an unresolved hypothesis that is
+  recorded as established.
+
+**The deterministic summarizer is extractive.** It splits original messages into
+statements and selects whole statements for the token target. Every line is a
+verbatim piece of a message with a label for who said it and what it is, for
+example `user directive`, `assistant question`, `assistant unresolved`, or
+`tool Bash error`. Doubt wins over certainty: a question or a hedged claim is
+never labeled as a decision. Statements are kept in this order: user directives,
+questions, softer user instructions, unresolved points, tool errors, decisions,
+other user requests, tool calls, other assistant text. Each kind has a share of
+the budget, so no kind crowds out the rest. Tool output is replaced by its size in
+lines and characters, next to the command and its first error lines. The last line
+counts what was left out.
+
+Limits: the labels come from English cue words. A rule stated as a plain fact, or
+in another language, is kept as ordinary text and has no priority. The Compaction
+Cliff paper reports the same weakness for pattern-based classifiers. Directives
+that exceed the budget are left out and counted. acm has not measured downstream
+task success; the papers' results are not claims about acm.
+
+**Condensed nodes are built from original messages**, at every depth, never from
+the text of their child summaries. An omission or an error in one level is
+therefore not carried into the next. For a model call, sources above about 48,000
+tokens are first reduced to verbatim extracts of the originals. Unlike
+CliffCompaction, acm does not discard earlier nodes: LCM requires the full
+hierarchy with pointers to the originals.
+
+**A model summary** (`--summarizer claude` or `codex`) must quote rules, name the
+speaker, and keep open points open. Afterwards acm checks which user directives are
+missing verbatim and appends them within a small budget.
+
+Each summary is produced under LCM's escalating size guard, so it is smaller than
+what it replaces:
 
 1. **Normal** — summarize to the target size.
 2. **Aggressive** — retry at half the target.
-3. **Deterministic truncation** — a guaranteed-terminating fallback that needs no
-   model.
+3. **Deterministic truncation** — needs no model and always ends. For a source of
+   only a few tokens the result can still be larger than the source.
 
-The default summarizer is deterministic (structural, offline). Optionally, `acm`
-reuses the host agent's own model in headless mode for higher-quality summaries,
-falling back to deterministic on any error.
+When the requested summarizer fails, the deterministic one takes over. The command
+reports how often that happened and why, and the node records what really produced
+it.
+
+### Upgrading summaries
+
+A normal run never rebuilds an existing node, and the end-of-turn hook builds
+deterministic nodes first. `acm compact --upgrade` regenerates existing nodes from
+their original messages. The ID, coverage, and edges stay. The text, provenance,
+and search entry change in one transaction. Only a strictly higher quality replaces
+a node, so a deterministic summary never replaces a model summary. A node of
+unknown origin is replaced only by a model. A failed call leaves the node as it
+was. One run tries a limited number of nodes, stops after three consecutive
+failures, and can be repeated until nothing remains.
+
+### Nested agent calls
+
+Summaries, `expand-query --synthesize`, and `acm map` can start the host's own CLI.
+Every such call shares one set of isolation flags. Without them the nested session
+would fire acm's global hooks and be captured as a new conversation.
+
+| Host | Isolation |
+|---|---|
+| Claude Code | `--safe-mode`, `--strict-mcp-config` with no servers, `--disable-slash-commands`, `--no-session-persistence`, and no tools (read-only tools for `claude-agent`) |
+| Codex | `--sandbox read-only`, `--ephemeral`, `--ignore-user-config`, `--ignore-rules`, `--disable hooks` |
+
+`codex exec --help` describes `--ignore-user-config` as skipping `config.toml`; acm's
+Codex hooks are in `hooks.json`, hence `--disable hooks`. Hooks that an administrator
+sets through managed Claude Code policy still run. Prompts go to stdin, not into the
+process list. Single-response calls run in an empty temporary directory, with a time
+limit and an 8 MiB output limit; more output is an error. OpenCode and Antigravity
+have no nested summarizer.
 
 ### Large-file offload
 
@@ -96,7 +191,8 @@ the working context by that summary rather than the full payload. Exploration
 summaries are type-aware: JSON, CSV/TSV, SQL, and source code get a
 deterministic schema- or structure-level description with no model call
 (recorded in the row's `extractor` column and shown by `acm describe`);
-unstructured content falls to the configured summarizer, then to truncation.
+unstructured content goes to the configured summarizer. A message is offloaded
+once, and every later summary over it uses the recorded file.
 The verbatim content remains recoverable both from the store and from the
 on-disk file.
 
@@ -153,7 +249,7 @@ same bounded feedback/retry path as processor errors.
 | `conversations` | One row per agent session (keyed by agent + session id) |
 | `messages` | Verbatim, append-only message store |
 | `messages_fts` | Full-text index over message content |
-| `summaries` | Summary DAG nodes (leaf and condensed) |
+| `summaries` | Summary DAG nodes (leaf and condensed) with their provenance |
 | `summary_messages` | Lossless pointers: leaf → source messages |
 | `summary_parents` | DAG edges: condensed → child summaries |
 | `summaries_fts` | Full-text index over summary content |

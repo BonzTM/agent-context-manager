@@ -8,30 +8,34 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
+	"slices"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
-	"github.com/bonztm/agent-context-manager/internal/explore"
 )
 
 // Store is the persistence surface the engine needs. It is a consumer-defined
 // interface; *store.SQLite satisfies it.
 type Store interface {
-	ListMessages(ctx context.Context, conversationID string, afterSeq int64, limit int) ([]core.Message, error)
-	GetMessage(ctx context.Context, id string) (core.Message, error)
+	WindowEntries(ctx context.Context, conversationID string) ([]core.WindowEntry, error)
+	MessagesByID(ctx context.Context, ids []string) ([]core.Message, error)
+	SummariesByID(ctx context.Context, ids []string) ([]core.Summary, error)
+	SourceMessages(ctx context.Context, summaryIDs []string) ([]core.Message, error)
 	GetSummary(ctx context.Context, id string) (core.Summary, error)
 	CreateLeafSummary(ctx context.Context, in core.LeafSummaryInput) (core.Summary, error)
 	CreateCondensedSummary(ctx context.Context, in core.CondensedSummaryInput) (core.Summary, error)
 	SummaryMessages(ctx context.Context, summaryID string) ([]core.Message, error)
 	SummaryChildren(ctx context.Context, summaryID string) ([]core.Summary, error)
 	MarkSummaryExpanded(ctx context.Context, summaryID string) error
-	ListContextItems(ctx context.Context, conversationID string) ([]core.ContextItem, error)
 	ReplaceContextItems(ctx context.Context, conversationID string, items []core.ContextItem) error
 	CreateLargeFile(ctx context.Context, lf core.LargeFile) (core.LargeFile, error)
+	GetLargeFile(ctx context.Context, id string) (core.LargeFile, error)
+	ListUpgradeCandidates(ctx context.Context, conversationID string, target core.SummaryQuality, limit int) ([]core.Summary, error)
+	CountUpgradeCandidates(ctx context.Context, conversationID string, target core.SummaryQuality) (int, error)
+	UpgradeSummary(ctx context.Context, in core.SummaryUpgrade) (bool, error)
+	RecordUpgradeAttempt(ctx context.Context, summaryID string) error
 }
 
 // Config tunes the compaction loop. Defaults come from DefaultConfig; fractions
@@ -108,6 +112,27 @@ type Result struct {
 	Leaves       int
 	Condensed    int
 	Compacted    bool
+	// Reused counts nodes that already existed for the same sources, so that no
+	// summarizer ran for them.
+	Reused int
+	Fallbacks
+}
+
+// Fallbacks counts the summaries that a lesser method than the requested one
+// produced, and keeps the first reason.
+type Fallbacks struct {
+	FallbackCount  int
+	FallbackReason string
+}
+
+func (f *Fallbacks) add(reason string) {
+	if reason == "" {
+		return
+	}
+	if f.FallbackCount == 0 {
+		f.FallbackReason = reason
+	}
+	f.FallbackCount++
 }
 
 // windowItem is one entry in the in-memory active window during compaction.
@@ -118,7 +143,8 @@ type windowItem struct {
 	tokens      int
 	earliestSeq int64
 	latestSeq   int64
-	depth       int // 0 for messages and leaf summaries
+	depth       int  // 0 for messages and leaf summaries
+	persisted   bool // already part of the stored window
 }
 
 // Compact brings a conversation's active window under the soft threshold by
@@ -152,7 +178,7 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 		}
 		protected := protectedSet(w, c.cfg.FreshTailMessages, c.cfg.FreshTailTokens)
 		if start, end, ok := findMessageBlock(w, protected, c.cfg.LeafChunkTokens); ok {
-			leaf, lErr := c.makeLeaf(ctx, conversationID, w[start:end])
+			leaf, lErr := c.makeLeaf(ctx, conversationID, w[start:end], &res)
 			if lErr != nil {
 				return Result{}, lErr
 			}
@@ -161,7 +187,7 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 			continue
 		}
 		if start, end, ok := condenseRun(w, c.cfg.CondenseFanout, c.cfg.MaxDepth, c.cfg.CondenseChunkTokens); ok {
-			cond, cErr := c.makeCondensed(ctx, conversationID, w[start:end])
+			cond, cErr := c.makeCondensed(ctx, conversationID, w[start:end], &res)
 			if cErr != nil {
 				return Result{}, cErr
 			}
@@ -172,8 +198,11 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 		break // cannot reduce further without touching the fresh tail / max depth
 	}
 
-	if pErr := c.persist(ctx, conversationID, w); pErr != nil {
-		return Result{}, pErr
+	// Every hook that ends a turn runs a pass, and most change nothing.
+	if slices.ContainsFunc(w, func(it windowItem) bool { return !it.persisted }) {
+		if pErr := c.persist(ctx, conversationID, w); pErr != nil {
+			return Result{}, pErr
+		}
 	}
 	res.AfterTokens = windowTokens(w)
 	res.Compacted = res.Leaves > 0 || res.Condensed > 0
@@ -192,44 +221,20 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 // last persisted item so the window always tracks the live conversation. With
 // no persisted window it is simply all messages in order.
 func (c *Compactor) buildWindow(ctx context.Context, conversationID string) ([]windowItem, error) {
-	items, err := c.store.ListContextItems(ctx, conversationID)
+	entries, err := c.store.WindowEntries(ctx, conversationID)
 	if err != nil {
 		return nil, err
 	}
-
-	var (
-		w       []windowItem
-		lastSeq int64
-	)
-	for _, it := range items {
-		switch it.Type {
-		case core.ContextMessage:
-			m, mErr := c.store.GetMessage(ctx, it.RefID)
-			if mErr != nil {
-				return nil, mErr
-			}
-			w = append(w, windowItem{typ: core.ContextMessage, refID: m.ID, role: m.Role, tokens: m.TokenCount, earliestSeq: m.Seq, latestSeq: m.Seq})
-			lastSeq = max(lastSeq, m.Seq)
-		case core.ContextSummary:
-			s, sErr := c.store.GetSummary(ctx, it.RefID)
-			if sErr != nil {
-				return nil, sErr
-			}
-			w = append(w, windowItem{typ: core.ContextSummary, refID: s.ID, tokens: s.TokenCount, earliestSeq: s.EarliestSeq, latestSeq: s.LatestSeq, depth: s.Depth})
-			lastSeq = max(lastSeq, s.LatestSeq)
-		default:
-			return nil, fmt.Errorf("engine: unknown context item type %q", it.Type)
+	w := make([]windowItem, len(entries))
+	for i, entry := range entries {
+		if entry.Type != core.ContextMessage && entry.Type != core.ContextSummary {
+			return nil, fmt.Errorf("engine: unknown context item type %q", entry.Type)
 		}
-	}
-
-	// Messages ingested after the window was last persisted are appended so
-	// compaction and assembly never operate on a stale, frozen window.
-	msgs, err := c.store.ListMessages(ctx, conversationID, lastSeq, 0)
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range msgs {
-		w = append(w, windowItem{typ: core.ContextMessage, refID: m.ID, role: m.Role, tokens: m.TokenCount, earliestSeq: m.Seq, latestSeq: m.Seq})
+		w[i] = windowItem{
+			typ: entry.Type, refID: entry.RefID, role: entry.Role, tokens: entry.TokenCount,
+			earliestSeq: entry.EarliestSeq, latestSeq: entry.LatestSeq, depth: entry.Depth,
+			persisted: entry.Persisted,
+		}
 	}
 	return w, nil
 }
@@ -242,162 +247,104 @@ func (c *Compactor) persist(ctx context.Context, conversationID string, w []wind
 	return c.store.ReplaceContextItems(ctx, conversationID, items)
 }
 
-func (c *Compactor) makeLeaf(ctx context.Context, conversationID string, block []windowItem) (windowItem, error) {
-	msgIDs := make([]string, 0, len(block))
-	sources := make([]string, 0, len(block))
-	for _, it := range block {
-		m, err := c.store.GetMessage(ctx, it.refID)
-		if err != nil {
-			return windowItem{}, err
-		}
-		msgIDs = append(msgIDs, m.ID)
-		src, sErr := c.sourceText(ctx, m)
-		if sErr != nil {
-			return windowItem{}, sErr
-		}
-		sources = append(sources, src)
+func (c *Compactor) makeLeaf(ctx context.Context, conversationID string, block []windowItem, res *Result) (windowItem, error) {
+	ids := refIDs(block)
+	existing, err := c.existingSummary(ctx, core.DeriveSummaryID(conversationID, core.SummaryLeaf, 0, ids))
+	if err != nil || existing != nil {
+		return reuse(existing, res), err
 	}
-
-	content, tokens, err := c.summarizeWithGuard(ctx, core.SummaryLeaf, 0, sources, c.cfg.LeafTargetTokens)
+	messages, err := c.store.MessagesByID(ctx, ids)
 	if err != nil {
 		return windowItem{}, err
 	}
-
+	made, err := c.summarizeMessages(ctx, core.SummaryLeaf, 0, messages, windowTokens(block), &res.Fallbacks)
+	if err != nil {
+		return windowItem{}, err
+	}
 	sum, err := c.store.CreateLeafSummary(ctx, core.LeafSummaryInput{
 		ConversationID:         conversationID,
-		Content:                content,
-		TokenCount:             tokens,
-		SourceMessageIDs:       msgIDs,
+		Content:                made.text,
+		TokenCount:             made.tokens,
+		SourceMessageIDs:       ids,
 		EarliestSeq:            block[0].earliestSeq,
 		LatestSeq:              block[len(block)-1].latestSeq,
 		DescendantMessageCount: len(block),
+		SummaryProvenance:      made.provenance,
 	})
 	if err != nil {
 		return windowItem{}, err
 	}
-	return windowItem{typ: core.ContextSummary, refID: sum.ID, tokens: sum.TokenCount, earliestSeq: sum.EarliestSeq, latestSeq: sum.LatestSeq, depth: 0}, nil
+	return summaryItem(sum), nil
 }
 
-func (c *Compactor) makeCondensed(ctx context.Context, conversationID string, block []windowItem) (windowItem, error) {
-	childIDs := make([]string, 0, len(block))
-	sources := make([]string, 0, len(block))
-	descendants := 0
-	for _, it := range block {
-		s, err := c.store.GetSummary(ctx, it.refID)
-		if err != nil {
-			return windowItem{}, err
-		}
-		childIDs = append(childIDs, s.ID)
-		sources = append(sources, s.Content)
-		descendants += s.DescendantMessageCount
+// makeCondensed summarizes the original messages beneath the block, not the text
+// of its summaries, so that an omission or error in one level is not carried into
+// the next.
+func (c *Compactor) makeCondensed(ctx context.Context, conversationID string, block []windowItem, res *Result) (windowItem, error) {
+	ids, depth := refIDs(block), block[0].depth+1
+	existing, err := c.existingSummary(ctx, core.DeriveSummaryID(conversationID, core.SummaryCondensed, depth, ids))
+	if err != nil || existing != nil {
+		return reuse(existing, res), err
 	}
-	depth := block[0].depth + 1
-
-	content, tokens, err := c.summarizeWithGuard(ctx, core.SummaryCondensed, depth, sources, c.cfg.CondensedTargetTokens)
+	messages, err := c.store.SourceMessages(ctx, ids)
 	if err != nil {
 		return windowItem{}, err
 	}
-
+	made, err := c.summarizeMessages(ctx, core.SummaryCondensed, depth, messages, windowTokens(block), &res.Fallbacks)
+	if err != nil {
+		return windowItem{}, err
+	}
 	sum, err := c.store.CreateCondensedSummary(ctx, core.CondensedSummaryInput{
 		ConversationID:         conversationID,
 		Depth:                  depth,
-		Content:                content,
-		TokenCount:             tokens,
-		ChildSummaryIDs:        childIDs,
+		Content:                made.text,
+		TokenCount:             made.tokens,
+		ChildSummaryIDs:        ids,
 		EarliestSeq:            block[0].earliestSeq,
 		LatestSeq:              block[len(block)-1].latestSeq,
-		DescendantMessageCount: descendants,
+		DescendantMessageCount: len(messages),
+		SummaryProvenance:      made.provenance,
 	})
 	if err != nil {
 		return windowItem{}, err
 	}
-	return windowItem{typ: core.ContextSummary, refID: sum.ID, tokens: sum.TokenCount, earliestSeq: sum.EarliestSeq, latestSeq: sum.LatestSeq, depth: depth}, nil
+	return summaryItem(sum), nil
 }
 
-// sourceText renders a message for summarization, offloading oversized content
-// to disk and substituting an exploration placeholder so huge payloads never
-// enter a summary or the active window.
-func (c *Compactor) sourceText(ctx context.Context, m core.Message) (string, error) {
-	if c.cfg.LargeFileThreshold > 0 && m.TokenCount > c.cfg.LargeFileThreshold {
-		lf, err := c.offload(ctx, m)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s: [large content offloaded -> %s (~%d tokens) at %s]\nexploration: %s",
-			m.Role, lf.ID, lf.TokenCount, lf.StorageURI, lf.ExplorationSummary), nil
+func refIDs(block []windowItem) []string {
+	ids := make([]string, len(block))
+	for i, it := range block {
+		ids[i] = it.refID
 	}
-	return fmt.Sprintf("%s: %s", m.Role, m.Content), nil
+	return ids
 }
 
-// offload writes a message's verbatim content to filesDir and records a
-// large_files row with an exploration summary. Structured content (JSON, CSV,
-// SQL, code) gets a deterministic type-aware description with no model call;
-// everything else falls to the configured summarizer, then to truncation. The
-// stored URI is a real path the agent can read directly.
-func (c *Compactor) offload(ctx context.Context, m core.Message) (core.LargeFile, error) {
-	dir := filepath.Join(c.filesDir, m.ConversationID)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return core.LargeFile{}, fmt.Errorf("engine: create files dir: %w", err)
+// existingSummary returns the node already built from the same sources, or nil.
+// IDs derive from sources, so summarizing again would only discard the result.
+func (c *Compactor) existingSummary(ctx context.Context, id string) (*core.Summary, error) {
+	sum, err := c.store.GetSummary(ctx, id)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil, nil
 	}
-	path := filepath.Join(dir, m.ID+".txt")
-	if err := os.WriteFile(path, []byte(m.Content), 0o600); err != nil {
-		return core.LargeFile{}, fmt.Errorf("engine: write large file: %w", err)
-	}
-
-	exploration, extractor, ok := explore.Describe(m.Content)
-	if !ok {
-		extractor = "summarizer"
-		var sErr error
-		exploration, sErr = c.summarizer.Summarize(ctx, core.SummarizeInput{
-			Kind:         core.SummaryLeaf,
-			Sources:      []string{m.Content},
-			TargetTokens: 200,
-		})
-		if sErr != nil {
-			// Offload still proceeds; fall back to a truncated head as the summary.
-			exploration = truncateToTokens(m.Content, 200)
-			extractor = "truncation"
-		}
-	}
-	return c.store.CreateLargeFile(ctx, core.LargeFile{
-		ConversationID:     m.ConversationID,
-		MessageID:          m.ID,
-		StorageURI:         path,
-		ByteSize:           int64(len(m.Content)),
-		TokenCount:         m.TokenCount,
-		ExplorationSummary: exploration,
-		Extractor:          extractor,
-	})
-}
-
-// summarizeWithGuard implements the paper's escalation (Algorithm 3): normal,
-// then aggressive (half target), then a deterministic truncation that always
-// terminates — accepting the first result that is genuinely smaller than the
-// combined input.
-func (c *Compactor) summarizeWithGuard(ctx context.Context, kind core.SummaryKind, depth int, sources []string, target int) (string, int, error) {
-	inputTokens := 0
-	for _, s := range sources {
-		inputTokens += c.counter.Count(s)
-	}
-
-	normal, err := c.summarizer.Summarize(ctx, core.SummarizeInput{Kind: kind, Depth: depth, Sources: sources, TargetTokens: target})
 	if err != nil {
-		return "", 0, fmt.Errorf("engine: summarize: %w", err)
+		return nil, err
 	}
-	if t := c.counter.Count(normal); t < inputTokens {
-		return normal, t, nil
-	}
+	return &sum, nil
+}
 
-	aggressive, err := c.summarizer.Summarize(ctx, core.SummarizeInput{Kind: kind, Depth: depth, Sources: sources, TargetTokens: max(target/2, c.cfg.TruncateTokens)})
-	if err != nil {
-		return "", 0, fmt.Errorf("engine: summarize (aggressive): %w", err)
+func reuse(sum *core.Summary, res *Result) windowItem {
+	if sum == nil {
+		return windowItem{}
 	}
-	if t := c.counter.Count(aggressive); t < inputTokens {
-		return aggressive, t, nil
-	}
+	res.Reused++
+	return summaryItem(*sum)
+}
 
-	truncated := truncateToTokens(strings.Join(sources, "\n"), c.cfg.TruncateTokens)
-	return truncated, c.counter.Count(truncated), nil
+func summaryItem(sum core.Summary) windowItem {
+	return windowItem{
+		typ: core.ContextSummary, refID: sum.ID, tokens: sum.TokenCount,
+		earliestSeq: sum.EarliestSeq, latestSeq: sum.LatestSeq, depth: sum.Depth,
+	}
 }
 
 // --- pure window helpers ---

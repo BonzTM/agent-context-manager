@@ -11,6 +11,41 @@ const (
 	maxIterations     = 10_000
 )
 
+const (
+	// minSessionWindow is the smallest reported window the default summary targets
+	// fit into; maxSessionWindow bounds an untrusted payload value.
+	minSessionWindow = 8_000
+	maxSessionWindow = 100_000_000
+)
+
+// SessionWindow is the context window a host reports for one session, for
+// example Claude Code's context_window.context_window_size.
+type SessionWindow struct {
+	Tokens int
+	// Owned is true when acm replaces the host's prompt (OpenCode). Elsewhere the
+	// host compacts by itself and acm only prepares recoverable summaries.
+	Owned bool
+}
+
+// ForSession returns the policy for a session with the given window. A window
+// that is missing or not plausible leaves the policy unchanged.
+//
+// Where acm owns the prompt the reported window is the budget. Where it does not,
+// a smaller window lowers the budget, so that summaries exist before the host
+// discards the turns; a larger one does not raise it. Raising it would only delay
+// the summaries that recall and carry-over read, and nothing would be gained,
+// because acm's window is not what the host sends.
+func (cfg Config) ForSession(window SessionWindow) Config {
+	if window.Tokens <= 0 || window.Tokens > maxSessionWindow {
+		return cfg
+	}
+	tokens := max(window.Tokens, minSessionWindow)
+	if window.Owned || tokens < cfg.ModelContextTokens {
+		cfg.ModelContextTokens = tokens
+	}
+	return cfg
+}
+
 // Validate rejects compaction policies that cannot converge within their
 // declared budget or that remove the engine's finite work bounds.
 func (cfg Config) Validate() error {

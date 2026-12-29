@@ -97,7 +97,7 @@ func ingestDeepLifecycleConversation(t *testing.T, dbPath string) string {
 	payload := fmt.Sprintf(`{"agent":"codex","session_id":"deep-source","messages":[%s]}`, messages.String())
 	runACM(t, dbPath, payload, "ingest")
 	conversationID := conversationForMarker(t, dbPath, "deep-marker-0")
-	compactLifecycleConversation(t, dbPath, conversationID, "0.05")
+	compactLifecycleConversation(t, dbPath, conversationID, "0.03")
 	return conversationID
 }
 
