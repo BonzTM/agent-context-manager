@@ -50,7 +50,7 @@ Exclusion ignores `allow_values`.
 | Class | Recognizes |
 |---|---|
 | `private-key` | PEM and PGP private-key blocks, also truncated ones |
-| `credential` | Values of secret-like names: `password`, `api_key`, `clientSecret`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`; flags such as `--password X`; `curl -u`, `sshpass -p`, `mysql -p` |
+| `credential` | Values of secret-like names: `password`, `api_key`, `clientSecret`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`; flags such as `--password X`; `curl -u`, `sshpass -p`, `mysql -p`; `.netrc` entries |
 | `url-credential` | The password in `scheme://user:password@host`, or a token in `https://TOKEN@host` |
 | `auth-header`, `bearer-token` | `Authorization` values (the scheme word stays), and bearer tokens elsewhere |
 | `cookie` | `Cookie` and `Set-Cookie` values |
@@ -100,14 +100,19 @@ verified backups, and rollback.
 
 WARNING: `acm scrub --apply` cannot be undone.
 
-WARNING: Stop your agents before you use `--apply`. The final steps lock the
-database, and a hook that fires during that time can lose its message.
+WARNING: Stop your agents before you use `--apply`. The final `VACUUM` locks the
+database. A hook waits 5 seconds for the lock and then loses its message.
+
+`--apply` refuses to start, or to begin `VACUUM`, when a message was captured in
+the last 5 minutes. `--allow-active` skips this check. An idle agent cannot be
+detected. All steps before `VACUUM` take short locks, so captures continue. The
+output states how long the final lock lasted.
 
 1. Run `acm scrub`. It changes no captured data and prints counts per table and
    class, never a value.
 2. Add false positives to `allow_values`, and run `acm scrub` again.
 3. Make sure that the disk has free space of about twice the database size.
-   SQLite needs it to rewrite the file.
+   SQLite needs it to rewrite the file. ACM checks this on Linux and macOS.
 4. Run `acm scrub --apply`. If it stops early, run it again; it continues after
    the last completed batch.
 5. Delete old backups in `.acm/backups` when you no longer need them. A scrub
@@ -125,7 +130,7 @@ recalculated. Exclusion rules do not delete older messages.
 anyway, pass `--backup <path>`, and delete that file after you check the result.
 Offloaded files are not part of it.
 
-`--apply` turns on SQLite `secure_delete`, rebuilds both search indexes,
+`--apply` turns on SQLite `secure_delete`, merges both search indexes,
 truncates the write-ahead log, and runs `VACUUM`. It overwrites replaced
 offloaded files before it removes them. The old bytes are then gone from the
 files that ACM owns. Filesystem snapshots, copy-on-write or journaling

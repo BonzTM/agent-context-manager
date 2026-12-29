@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -297,7 +298,7 @@ func TestScrubApplyRemovesSecretBytesAndKeepsIdentity(t *testing.T) {
 	// An open second connection keeps the WAL file on disk after the scrub.
 	holdDatabaseOpen(t, dbPath)
 
-	output := runACM(t, dbPath, "", "scrub", "--apply")
+	output := runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
 	if strings.Contains(output, scrubMarker) || !strings.Contains(output, "mode=apply") {
 		t.Fatalf("unexpected apply output (value leaked: %t)", strings.Contains(output, scrubMarker))
 	}
@@ -339,7 +340,7 @@ func TestScrubApplyErasesTextOfDeletedConversations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runACM(t, dbPath, "", "scrub", "--apply")
+	runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
 	assertNoSecretBytes(t, root)
 }
 
@@ -354,7 +355,7 @@ func TestScrubBackupIsExplicitAndOldBackupsAreReported(t *testing.T) {
 		t.Fatalf("reported a backup that does not exist: %q", output)
 	}
 	backup := filepath.Join(root, "backups", "before.db")
-	output := runACM(t, dbPath, "", "scrub", "--apply", "--backup", backup)
+	output := runACM(t, dbPath, "", "scrub", "--apply", "--allow-active", "--backup", backup)
 	if !strings.Contains(output, "still holds the secrets") || !strings.Contains(output, "1 earlier backup(s)") {
 		t.Fatalf("output lacks backup warnings: %q", output)
 	}
@@ -395,12 +396,12 @@ func TestScrubContinuesAnInterruptedRun(t *testing.T) {
 		t.Fatal("cancelled batch reported success")
 	}
 
-	output := runACM(t, dbPath, "", "scrub", "--apply")
+	output := runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
 	if !strings.Contains(output, "continuing an interrupted scrub at conversations") || !strings.Contains(output, "conversations: scanned=0") {
 		t.Fatalf("did not resume: %q", output)
 	}
 	assertNoSecretBytes(t, root)
-	if output := runACM(t, dbPath, "", "scrub", "--apply"); strings.Contains(output, "continuing") {
+	if output := runACM(t, dbPath, "", "scrub", "--apply", "--allow-active"); strings.Contains(output, "continuing") {
 		t.Fatalf("cursor survived a completed run: %q", output)
 	}
 }
@@ -428,7 +429,7 @@ func TestScrubRecoversInterruptedFileSwap(t *testing.T) {
 		t.Skipf("symbolic links unavailable: %v", err)
 	}
 
-	runACM(t, filepath.Join(root, "acm.db"), "", "scrub", "--apply")
+	runACM(t, filepath.Join(root, "acm.db"), "", "scrub", "--apply", "--allow-active")
 	if content, err := os.ReadFile(filepath.Join(directory, "lost.txt")); err != nil || string(content) != "password=[REDACTED:credential]" {
 		t.Fatalf("recovered file = %q, %v", content, err)
 	}
@@ -448,4 +449,57 @@ func runACMError(t *testing.T, dbPath string, args ...string) error {
 	root.SetErr(&out)
 	root.SetArgs(append([]string{"--db", dbPath}, args...))
 	return root.ExecuteContext(t.Context())
+}
+
+func TestScrubApplyRefusesWhileAnAgentIsActive(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "acm.db")
+	seedDirtyDatabase(t, root)
+	const digest = "SELECT hex(content) FROM messages"
+	before := queryStrings(t, dbPath, digest)
+	err := runACMError(t, dbPath, "scrub", "--apply")
+	if err == nil || !strings.Contains(err.Error(), "--allow-active") || !strings.Contains(err.Error(), "nothing changed") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if after := queryStrings(t, dbPath, digest); strings.Join(after, "") != strings.Join(before, "") {
+		t.Fatal("a refused scrub changed messages")
+	}
+
+	db := holdDatabaseOpen(t, dbPath)
+	if _, err := db.SQL().ExecContext(t.Context(), "UPDATE conversations SET updated_at = '2020-01-01T00:00:00Z'"); err != nil {
+		t.Fatal(err)
+	}
+	if output := runACM(t, dbPath, "", "scrub", "--apply"); !strings.Contains(output, "database locked for") {
+		t.Fatalf("output lacks the lock time: %q", output)
+	}
+	assertNoSecretBytes(t, root)
+}
+
+func TestScrubReportsLongLockAndFullDisk(t *testing.T) {
+	var out bytes.Buffer
+	s := &scrubber{out: &out}
+	s.reportLock(hookBusyWait - 1)
+	if strings.Contains(out.String(), "WARNING") {
+		t.Fatalf("short lock warned: %q", out.String())
+	}
+	s.reportLock(hookBusyWait)
+	if !strings.Contains(out.String(), "WARNING") {
+		t.Fatalf("long lock did not warn: %q", out.String())
+	}
+	if err := checkDiskSpace(100, 199); err == nil {
+		t.Fatal("accepted a disk that is too full")
+	}
+	if err := checkDiskSpace(100, 200); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScrubProgressIsThrottledCounts(t *testing.T) {
+	var log bytes.Buffer
+	s := &scrubber{app: &app{logger: slog.New(slog.NewTextHandler(&log, nil))}}
+	s.progress("messages", 500, 9000, scrubTally{matched: 7})
+	s.progress("messages", 1000, 9000, scrubTally{matched: 8})
+	if got := log.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "row=500 last_row=9000 matched=7") {
+		t.Fatalf("progress = %q", got)
+	}
 }

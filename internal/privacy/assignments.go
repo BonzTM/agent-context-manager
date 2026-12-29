@@ -388,3 +388,32 @@ func (r *redactor) namedValues(value string) string {
 	}
 	return output.result()
 }
+
+// netrcPasswords redacts the password of a .netrc entry. The syntax has no
+// separator, so it needs both a machine (or default) and a login around it.
+func (r *redactor) netrcPasswords(value string) string {
+	if !strings.Contains(value, "password") || !containsAny(value, []string{"machine", "default"}) {
+		return value
+	}
+	output := splicer{source: value}
+	for _, match := range r.detectors.netrc.FindAllStringSubmatchIndex(value, -1) {
+		found := assignment{key: "password", kind: keyStrong, form: valueForm{env: true}}
+		found.locateValue(value, match[1])
+		found.form.quoted = true // the syntax is explicit, so any length counts
+		if match[1] < output.last || (!strings.Contains(value[match[2]:match[3]], "login") && !loginFollows(value[found.end:])) {
+			continue
+		}
+		r.replaceValue(&output, found)
+	}
+	return output.result()
+}
+
+func loginFollows(rest string) bool {
+	for _, gap := range []string{" ", "\t", "\r", "\n", `\`} {
+		if strings.HasPrefix(rest, gap) {
+			rest = strings.TrimLeft(rest, " \t\r\n\\")
+			return strings.HasPrefix(rest, "login ") || strings.HasPrefix(rest, "nlogin ")
+		}
+	}
+	return false
+}

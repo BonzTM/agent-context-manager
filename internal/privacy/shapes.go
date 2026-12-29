@@ -50,6 +50,7 @@ type detectorSet struct {
 	commands []shapeSpec
 	markup   *regexp.Regexp
 	named    *regexp.Regexp
+	netrc    *regexp.Regexp
 	personal *regexp.Regexp
 }
 
@@ -118,6 +119,11 @@ func compileDetectors() (*detectorSet, error) {
 	named := `(?i)\bname` + quote + `:[ \t]*` + quote + `([A-Za-z0-9_.-]+)` + quote +
 		`[ \t]*(?:,|\r?\n|\\+n)(?:\s|\\+[nrt])*` + quote + `value` + quote + `:[ \t]*`
 	if set.named, err = compileExpression("name/value", named); err != nil {
+		return nil, err
+	}
+	const gap = `(?:\s|\\+[nrt])+`
+	netrc := boundary + `(?:machine` + gap + `[^\s\\]+|default)` + gap + `((?:(?:login|account)` + gap + `[^\s\\]+` + gap + `)*)password` + gap
+	if set.netrc, err = compileExpression("netrc", netrc); err != nil {
 		return nil, err
 	}
 	personal := `(?i)\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`
