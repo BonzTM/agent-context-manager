@@ -6,44 +6,80 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
-func TestPruneIsDryRunBackupFirstAndPinSafe(t *testing.T) {
+func TestPruneSelectsOldConversationWithUnexpandedSummaries(t *testing.T) {
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "acm.db")
-	pinned := ingestLifecycleConversation(t, dbPath, "pinned", "pinned-marker", false)
+	pinned := ingestLifecycleConversation(t, dbPath, "pinned", "pinned-marker", true)
 	unexpanded := ingestLifecycleConversation(t, dbPath, "unexpanded", "sealed-marker", true)
-	expanded := ingestLifecycleConversation(t, dbPath, "expanded", "reviewed-marker", true)
 	plain := ingestLifecycleConversation(t, dbPath, "plain", "plain-marker", false)
-	runACM(t, dbPath, "", "expand", summaryForMarker(t, dbPath, "reviewed-marker"))
 	runACM(t, dbPath, "", "pin", pinned)
 
+	if recent := runACM(t, dbPath, "", "prune"); !strings.Contains(recent, "eligible=0 considered=0") {
+		t.Fatalf("recent conversations were considered: %q", recent)
+	}
 	dryRun := runACM(t, dbPath, "", "prune", "--older-than", "1ns")
 	assertPruneStatus(t, dryRun, pinned, "pinned")
-	assertPruneStatus(t, dryRun, unexpanded, "unexpanded")
-	assertPruneStatus(t, dryRun, expanded, "eligible")
+	assertPruneStatus(t, dryRun, unexpanded, "eligible")
 	assertPruneStatus(t, dryRun, plain, "eligible")
-	assertConversationCount(t, dbPath, 4)
+	if !strings.Contains(dryRun, "would permanently remove 2 conversations: 2 verbatim messages, 1 summaries") {
+		t.Fatalf("dry run does not state the loss: %q", dryRun)
+	}
+	assertConversationCount(t, dbPath, 3)
 
 	backup := filepath.Join(root, "pre-prune.db")
 	apply := runACM(t, dbPath, "", "prune", "--older-than", "1ns", "--apply", "--backup", backup)
 	if !strings.Contains(apply, "deleted=2") {
 		t.Fatalf("apply output = %q", apply)
 	}
-	assertConversationCount(t, dbPath, 2)
-	assertConversationCount(t, backup, 4)
-	if output := runACM(t, dbPath, "", "grep", "--substr", "plain-marker"); !strings.Contains(output, "no matches") {
+	assertConversationCount(t, dbPath, 1)
+	assertConversationCount(t, backup, 3)
+	if output := runACM(t, dbPath, "", "grep", "--substr", "sealed-marker"); !strings.Contains(output, "no matches") {
 		t.Fatalf("deleted conversation remains searchable: %q", output)
 	}
-
-	forcedBackup := filepath.Join(root, "forced-prune.db")
-	forced := runACM(t, dbPath, "", "prune", "--older-than", "1ns", "--apply", "--force", "--backup", forcedBackup)
-	if !strings.Contains(forced, "deleted=1") {
-		t.Fatalf("forced output = %q", forced)
-	}
-	assertConversationCount(t, dbPath, 1)
 	if output := runACM(t, dbPath, "", "grep", "--substr", "pinned-marker"); strings.Contains(output, "no matches") {
 		t.Fatalf("pinned conversation was deleted: %q", output)
+	}
+}
+
+func TestPruneRequireExpandedKeepsFormerRule(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "acm.db")
+	unexpanded := ingestLifecycleConversation(t, dbPath, "unexpanded", "sealed-marker", true)
+	expanded := ingestLifecycleConversation(t, dbPath, "expanded", "reviewed-marker", true)
+	runACM(t, dbPath, "", "expand", summaryForMarker(t, dbPath, "reviewed-marker"))
+
+	plan := runACM(t, dbPath, "", "prune", "--older-than", "1ns", "--require-expanded")
+	assertPruneStatus(t, plan, unexpanded, "unexpanded")
+	assertPruneStatus(t, plan, expanded, "eligible")
+	forced := runACM(t, dbPath, "", "prune", "--older-than", "1ns", "--require-expanded", "--force")
+	assertPruneStatus(t, forced, unexpanded, "eligible")
+}
+
+func TestPruneStatusTreatsRecentExpansionAsUse(t *testing.T) {
+	before := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	recent := core.PruneCandidate{SummaryCount: 2, UnexpandedSummary: 1, LastExpanded: before.Add(time.Hour)}
+	stale := core.PruneCandidate{SummaryCount: 2, UnexpandedSummary: 1, LastExpanded: before.Add(-time.Hour)}
+	pinned := core.PruneCandidate{Pinned: true}
+	for _, test := range []struct {
+		name      string
+		candidate core.PruneCandidate
+		options   pruneOptions
+		want      string
+	}{
+		{"recent expansion", recent, pruneOptions{}, pruneInUse},
+		{"stale expansion", stale, pruneOptions{}, pruneEligible},
+		{"never expanded", core.PruneCandidate{UnexpandedSummary: 9}, pruneOptions{}, pruneEligible},
+		{"force ignores expansion", recent, pruneOptions{force: true}, pruneEligible},
+		{"force keeps pins", pinned, pruneOptions{force: true}, prunePinned},
+		{"former rule", stale, pruneOptions{requireExpanded: true}, pruneUnexpanded},
+	} {
+		if got := pruneStatus(test.candidate, test.options, before); got != test.want {
+			t.Errorf("%s: status = %s, want %s", test.name, got, test.want)
+		}
 	}
 }
 

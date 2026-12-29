@@ -103,8 +103,10 @@ type ConversationRoleCounts struct {
 type PruneCandidate struct {
 	Conversation      Conversation
 	Pinned            bool
+	MessageCount      int
 	SummaryCount      int
 	UnexpandedSummary int
+	LastExpanded      time.Time // zero when no summary was ever expanded
 }
 
 // DeleteConversationsResult lists external files whose owning database rows

@@ -22,6 +22,12 @@ contains resolvable `sum_` pointers into that source.
 
 ## Retention pruning
 
+WARNING: `acm prune --apply` permanently removes the verbatim messages, summaries,
+search entries, and offloaded files of every eligible conversation. `acm grep`,
+`expand`, `describe`, and recall cannot find them afterwards. Only the backup keeps
+the messages and summaries. The backup does not contain the offloaded files, but it
+contains the full text they were written from.
+
 `acm prune` is dry-run by default and selects conversations inactive for 30 days:
 
 ```sh
@@ -30,10 +36,22 @@ acm prune --older-than 2160h
 acm prune --older-than 720h --apply
 ```
 
-The plan labels each conversation `eligible`, `pinned`, or `unexpanded`.
-Successful `acm expand` and `acm expand-query` calls acknowledge the requested
-summary root. A conversation containing any never-acknowledged summary is not
-eligible unless `--force` is explicit.
+A conversation is active when it received a message, or when one of its summaries
+was expanded, within `--older-than`. The plan prints one status per conversation and
+then the number of messages and summaries that would be lost:
+
+| Status | Meaning |
+|---|---|
+| `eligible` | Inactive and not pinned. `--apply` deletes it. |
+| `pinned` | Kept. No flag overrides a pin. |
+| `in-use` | Kept, because a summary was expanded within `--older-than`. |
+| `unexpanded` | Kept. Only with `--require-expanded`. |
+
+`--require-expanded` restores the earlier rule: a conversation with any summary that
+was never expanded is kept. `--force` ignores expansion state in both modes.
+[ADR 10](adr/0010-inactivity-based-retention.md) records why the default changed.
+
+A conversation that receives a message or a pin while the backup is written is kept.
 
 Apply mode creates an owner-only `pre-prune-*.db` snapshot through SQLite
 `VACUUM INTO`, reopens it, and requires integrity/FTS parity before beginning the
@@ -46,6 +64,22 @@ To roll back, stop commands/hooks using the project, preserve the failed
 `.acm/acm.db`, replace it with the reported `pre-prune-*.db`, enforce mode
 `0600`, and run `acm doctor` before resuming capture. ACM has no daemon, but host
 agent hooks can otherwise race a manual restore.
+
+## Upgrading summaries
+
+The end-of-turn hook builds deterministic summaries. To regenerate them with a model,
+run:
+
+```sh
+acm compact --upgrade --summarizer claude                    # at most 50 summaries
+acm compact --upgrade --summarizer codex --max-upgrades 200
+acm compact --upgrade                                        # offline, replaces old previews
+```
+
+Each upgraded summary costs one or two model calls. The newest summaries go first.
+The output reports `attempted`, `upgraded`, `unchanged`, and `remaining`, and a warning
+counts the calls that failed. Repeat the command to continue. Summary ids stay valid.
+The command exits with an error when three calls in a row fail.
 
 ## Carry-over
 
