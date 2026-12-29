@@ -186,7 +186,9 @@ func fullConversation(t *testing.T, f *rehomeFixture, session string) string {
 		t.Fatal(err)
 	}
 	_, fileErr := f.CreateLargeFile(t.Context(), core.LargeFile{ConversationID: id, MessageID: first, StorageURI: path, ByteSize: 9})
-	if err := errors.Join(fileErr, f.SetConversationPin(t.Context(), id, true), f.MarkSummaryExpanded(t.Context(), parent.ID)); err != nil {
+	_, aliasErr := f.db.SQL().ExecContext(t.Context(), "INSERT INTO message_aliases (conversation_id, identity_hash, message_id) VALUES (?, ?, ?)", id, "alias-"+session, first)
+	_, cursorErr := f.db.SQL().ExecContext(t.Context(), "INSERT INTO transcript_cursors (conversation_id, path, byte_offset, fingerprint, updated_at) VALUES (?, ?, 1, 'f', '')", id, "/t/"+session+".jsonl")
+	if err := errors.Join(fileErr, aliasErr, cursorErr, f.SetConversationPin(t.Context(), id, true), f.MarkSummaryExpanded(t.Context(), parent.ID)); err != nil {
 		t.Fatal(err)
 	}
 	return id

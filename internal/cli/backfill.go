@@ -2,10 +2,11 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -30,48 +31,73 @@ type backfillResult struct {
 }
 
 // transcriptScan aggregates the assistant candidates and diagnostics from one
-// conversation's rollouts. Unavailable counts rollouts with no copy on disk.
+// conversation's transcripts. Unavailable counts transcripts with no copy on
+// disk.
 type transcriptScan struct {
 	candidates  []core.IngestMessage
+	hints       []core.OriginHint
 	malformed   int
 	unavailable int
 }
 
 func newBackfillCmd(a *app) *cobra.Command {
 	var apply bool
+	var agentName string
 	var maxConversations, maxTranscripts int
 	cmd := &cobra.Command{
 		Use:     "backfill [conversation-id...]",
 		GroupID: groupDiagnostics,
-		Short:   "Preview or reconcile missing Codex assistant turns from rollouts",
-		Args:    cobra.ArbitraryArgs,
+		Short:   "Preview or reconcile missing assistant turns from host transcripts",
+		Long: "Re-reads the transcripts that captured hook payloads name and stores assistant\n" +
+			"text that is missing, for Claude Code, Codex, and Antigravity. OpenCode has no\n" +
+			"transcript file. The default is a dry run.\n\n" +
+			"Recovered rows carry the host's event time and are placed by it, except that a\n" +
+			"row older than the summarized history is placed directly after that history.",
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, ids []string) error {
 			if maxConversations <= 0 || maxTranscripts <= 0 {
 				return errors.New("backfill: limits must be positive")
 			}
-			return runBackfill(cmd, a, ids, apply, maxConversations, maxTranscripts)
+			agent := core.Agent(agentName)
+			if agent != "" && !hasTranscripts(agent) {
+				return fmt.Errorf("backfill: --agent %q has no transcripts to read (want claude-code|codex|antigravity)", agentName)
+			}
+			return runBackfill(cmd, a, backfillScope{agent: agent, ids: ids, maxConversations: maxConversations, maxTranscripts: maxTranscripts}, apply)
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "persist missing assistant turns (default is dry-run)")
+	cmd.Flags().StringVar(&agentName, "agent", "", "only this host: claude-code|codex|antigravity (default all)")
 	cmd.Flags().IntVar(&maxConversations, "max-conversations", defaultBackfillConversations, "maximum conversations scanned")
-	cmd.Flags().IntVar(&maxTranscripts, "max-transcripts", defaultBackfillTranscripts, "maximum rollout paths per conversation")
+	cmd.Flags().IntVar(&maxTranscripts, "max-transcripts", defaultBackfillTranscripts, "maximum transcript paths per conversation")
 	return cmd
 }
 
-func runBackfill(cmd *cobra.Command, a *app, ids []string, apply bool, maxConversations, maxTranscripts int) error {
+// backfillScope selects and bounds the conversations of one run.
+type backfillScope struct {
+	agent            core.Agent
+	ids              []string
+	maxConversations int
+	maxTranscripts   int
+}
+
+func hasTranscripts(agent core.Agent) bool {
+	return agent == core.AgentClaude || agent == core.AgentCodex || agent == core.AgentAntigravity
+}
+
+func runBackfill(cmd *cobra.Command, a *app, scope backfillScope, apply bool) error {
 	ctx := cmd.Context()
 	sq, db, err := a.newStore(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	conversations, err := selectBackfillConversations(ctx, sq, ids, maxConversations)
+	conversations, err := selectBackfillConversations(ctx, sq, scope)
 	if err != nil {
 		return err
 	}
 	service := a.coreService(sq)
 	for _, conversation := range conversations {
-		result, bErr := backfillConversation(ctx, service, sq, conversation, apply, maxTranscripts)
+		result, bErr := backfillConversation(ctx, service, sq, conversation, apply, scope.maxTranscripts)
 		if bErr != nil {
 			return bErr
 		}
@@ -84,21 +110,22 @@ func runBackfill(cmd *cobra.Command, a *app, ids []string, apply bool, maxConver
 	return nil
 }
 
-func selectBackfillConversations(ctx context.Context, sq *store.SQLite, ids []string, limit int) ([]core.Conversation, error) {
-	all, err := sq.ListConversations(ctx, core.AgentCodex)
+func selectBackfillConversations(ctx context.Context, sq *store.SQLite, scope backfillScope) ([]core.Conversation, error) {
+	all, err := sq.ListConversations(ctx, scope.agent)
 	if err != nil {
 		return nil, err
 	}
-	if len(ids) == 0 {
-		if len(all) > limit {
-			return nil, fmt.Errorf("backfill: %d Codex conversations exceed --max-conversations %d", len(all), limit)
+	all = slices.DeleteFunc(all, func(c core.Conversation) bool { return !hasTranscripts(c.Agent) })
+	if len(scope.ids) == 0 {
+		if len(all) > scope.maxConversations {
+			return nil, fmt.Errorf("backfill: %d conversations exceed --max-conversations %d", len(all), scope.maxConversations)
 		}
 		return all, nil
 	}
-	if len(ids) > limit {
-		return nil, fmt.Errorf("backfill: %d requested conversations exceed --max-conversations %d", len(ids), limit)
+	if len(scope.ids) > scope.maxConversations {
+		return nil, fmt.Errorf("backfill: %d requested conversations exceed --max-conversations %d", len(scope.ids), scope.maxConversations)
 	}
-	return filterConversations(all, ids)
+	return filterConversations(all, scope.ids)
 }
 
 func filterConversations(all []core.Conversation, ids []string) ([]core.Conversation, error) {
@@ -110,7 +137,7 @@ func filterConversations(all []core.Conversation, ids []string) ([]core.Conversa
 	for _, id := range ids {
 		conversation, ok := byID[id]
 		if !ok {
-			return nil, fmt.Errorf("backfill: Codex conversation %s not found", id)
+			return nil, fmt.Errorf("backfill: conversation %s not found among hosts with transcripts", id)
 		}
 		selected = append(selected, conversation)
 	}
@@ -122,53 +149,60 @@ func backfillConversation(ctx context.Context, service *core.Service, sq *store.
 	if err != nil {
 		return backfillResult{}, err
 	}
-	paths, err := transcriptPaths(messages, maxTranscripts)
+	sources, err := transcriptSources(conversation.Agent, messages, maxTranscripts)
 	if err != nil {
 		return backfillResult{}, err
 	}
-	scan, err := scanCodexTranscripts(paths)
+	scan, err := scanTranscripts(conversation.Agent, sources)
 	if err != nil {
 		return backfillResult{}, err
 	}
-	missing := missingTranscriptMessages(messages, scan.candidates)
 	result := backfillResult{
-		ConversationID: conversation.ID, Transcripts: len(paths), Unavailable: scan.unavailable,
-		Candidates: len(scan.candidates), Missing: len(missing), Malformed: scan.malformed,
+		ConversationID: conversation.ID, Transcripts: len(sources), Unavailable: scan.unavailable,
+		Candidates: len(scan.candidates), Malformed: scan.malformed,
 	}
-	if !apply || len(missing) == 0 {
+	if len(scan.candidates) == 0 && len(scan.hints) == 0 {
 		return result, nil
 	}
-	ingested, err := service.Ingest(ctx, core.IngestRequest{Agent: core.AgentCodex, SessionID: conversation.SessionID, Messages: missing})
-	result.Appended = ingested.Appended
+	ingested, err := service.Ingest(ctx, core.IngestRequest{
+		Agent: conversation.Agent, SessionID: conversation.SessionID,
+		Messages: scan.candidates, OriginHints: scan.hints, DryRun: !apply,
+	})
+	result.Missing = ingested.Appended
+	if apply {
+		result.Appended = ingested.Appended
+	}
 	return result, err
 }
 
-func transcriptPaths(messages []core.Message, limit int) ([]string, error) {
+// transcriptSources lists the distinct transcripts named by stored hook payloads.
+func transcriptSources(agent core.Agent, messages []core.Message, limit int) ([]agents.TranscriptSource, error) {
 	seen := make(map[string]bool)
-	var paths []string
+	var sources []agents.TranscriptSource
 	for _, message := range messages {
-		var payload struct {
-			TranscriptPath string `json:"transcript_path"`
-		}
-		if message.Raw == "" || json.Unmarshal([]byte(message.Raw), &payload) != nil || payload.TranscriptPath == "" || seen[payload.TranscriptPath] {
+		if message.Raw == "" {
 			continue
 		}
-		if len(paths) == limit {
+		source := agents.PayloadTranscript(agent, []byte(message.Raw))
+		if source.Path == "" || seen[source.Path] {
+			continue
+		}
+		if len(sources) == limit {
 			return nil, fmt.Errorf("backfill: conversation %s exceeds --max-transcripts %d", message.ConversationID, limit)
 		}
-		seen[payload.TranscriptPath] = true
-		paths = append(paths, payload.TranscriptPath)
+		seen[source.Path] = true
+		sources = append(sources, source)
 	}
-	return paths, nil
+	return sources, nil
 }
 
-// scanCodexTranscripts reads each rollout once. A rollout with no copy on disk
-// (deleted, or pruned by Codex) is counted as unavailable and skipped, so one
-// lost file never aborts the whole backfill; any other read error does.
-func scanCodexTranscripts(paths []string) (transcriptScan, error) {
+// scanTranscripts reads each transcript once. One with no copy on disk (deleted,
+// or pruned by the host) is counted as unavailable and skipped, so one lost file
+// never aborts the whole backfill; any other read error does.
+func scanTranscripts(agent core.Agent, sources []agents.TranscriptSource) (transcriptScan, error) {
 	var scan transcriptScan
-	for _, path := range paths {
-		messages, report, err := agents.ReconcileTranscriptAssistant(core.AgentCodex, path)
+	for _, source := range sources {
+		batch, err := agents.ReadTranscript(agent, source, core.TranscriptCursor{}, math.MaxInt64)
 		if errors.Is(err, os.ErrNotExist) {
 			scan.unavailable++
 			continue
@@ -176,30 +210,11 @@ func scanCodexTranscripts(paths []string) (transcriptScan, error) {
 		if err != nil {
 			return transcriptScan{}, err
 		}
-		if report.LimitReached {
-			return transcriptScan{}, fmt.Errorf("backfill: transcript %s reached its line limit", path)
-		}
-		scan.malformed += report.Malformed
-		scan.candidates = append(scan.candidates, messages...)
+		scan.malformed += batch.Report.Malformed
+		scan.candidates = append(scan.candidates, batch.Messages...)
+		scan.hints = append(scan.hints, batch.Hints...)
 	}
 	return scan, nil
-}
-
-func missingTranscriptMessages(existing []core.Message, candidates []core.IngestMessage) []core.IngestMessage {
-	ids := make(map[string]bool, len(existing))
-	for _, message := range existing {
-		if message.Role == core.RoleAssistant {
-			ids[message.ExternalID] = true
-		}
-	}
-	missing := make([]core.IngestMessage, 0, len(candidates))
-	for _, candidate := range candidates {
-		if !ids[candidate.ExternalID] {
-			ids[candidate.ExternalID] = true
-			missing = append(missing, candidate)
-		}
-	}
-	return missing
 }
 
 func backfillMode(apply bool) string {

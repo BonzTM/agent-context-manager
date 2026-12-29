@@ -203,7 +203,9 @@ func (r *rehomer) copyRows(ctx context.Context, tx *sql.Tx, id string) (int64, e
 	if err != nil {
 		return 0, err
 	}
-	for _, table := range []string{"summary_messages", "summary_parents", "conversation_pins", "summary_expansions", "large_files"} {
+	for _, table := range []string{
+		"message_aliases", "transcript_cursors", "summary_messages", "summary_parents", "conversation_pins", "summary_expansions", "large_files",
+	} {
 		if _, iErr := r.insertMissing(ctx, tx, table, id); iErr != nil {
 			return 0, iErr
 		}

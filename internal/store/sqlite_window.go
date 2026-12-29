@@ -13,7 +13,7 @@ import (
 // messageBodyColumns selects a message without its raw host payload, which
 // compaction never reads and which can be as large as the content itself.
 func messageBodyColumns() string {
-	return strings.Replace(prefixedMessageColumns("m"), "m.raw", "'' AS raw", 1)
+	return strings.Replace(prefixedMessageColumns(), "m.raw", "'' AS raw", 1)
 }
 
 // WindowEntries returns the persisted active window followed by every message

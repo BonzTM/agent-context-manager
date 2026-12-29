@@ -15,10 +15,13 @@
 // and runs `acm` with that directory as cwd.
 //
 // Capture (from `ctx.event.subscribe`, best-effort):
-//   user       session.inbox.enqueued (item.type "user") buffered by inboxID,
-//              ingested on session.inbox.delivered, dropped on cancel.
+//   user       session.inbox.enqueued (item.type "user" or "synthetic") buffered
+//              by inboxID, ingested on session.inbox.delivered, dropped on cancel.
+//              Synthetic items are host-generated, so they are marked automation.
 //   assistant  session.text.ended buffered per step (assistantMessageID, ordinal),
-//              ingested joined on session.step.ended / session.step.failed.
+//              ingested before the step's next tool call and on
+//              session.step.ended / session.step.failed. Text that follows a tool
+//              call in the same step is a separate message, "<id>:text:<ordinal>".
 //   tool       session.tool.input.started (name) + session.tool.called (input),
 //              ingested on session.tool.success / session.tool.failed.
 // The session `context` hook also ingests the current user message (same id as
@@ -39,7 +42,10 @@ type ContextPlan = {
   resume_note?: string
 }
 
-type Ingest = { role: string; content: string; external_id: string; tool_name?: string }
+type Ingest = { role: string; content: string; external_id: string; tool_name?: string; origin?: string; event_at?: string }
+type TextBlock = { text: string; at?: string }
+
+const TEXT_SEGMENT = /:text:\d+$/
 
 const ACM_ARCHIVE_PREFIX = "[Archived by acm:"
 const ACM_RECALL_PREFIX = "<acm-recall>"
@@ -78,6 +84,16 @@ function safeJSON(value: unknown): string {
     return JSON.stringify(value ?? {})
   } catch {
     return ""
+  }
+}
+
+// eventTime converts an event's epoch-millisecond `created` to RFC 3339.
+function eventTime(created: unknown): string | undefined {
+  if (typeof created !== "number" || !Number.isFinite(created) || created <= 0) return undefined
+  try {
+    return new Date(created).toISOString()
+  } catch {
+    return undefined
   }
 }
 
@@ -183,21 +199,36 @@ type Sink = ReturnType<typeof createSink>
 // createCapture returns the event handler for one location. It buffers partial
 // turns and sends finished messages to the sink.
 function createCapture(directory: string, ingest: Sink) {
-  const prompts = new Map<string, string>() // inboxID -> user text
-  const texts = new Map<string, Map<number, string>>() // assistantMessageID -> ordinal -> text
+  const prompts = new Map<string, { text: string; origin: string }>() // by inboxID
+  const texts = new Map<string, Map<number, TextBlock>>() // assistantMessageID -> ordinal -> unsent text
+  const segmented = new Map<string, boolean>() // assistantMessageIDs whose first text was sent
   const toolNames = new Map<string, string>() // tool call id -> tool name
   const toolInputs = new Map<string, unknown>() // tool call id -> input
 
-  const flushStep = (data: any) => {
+  const flushText = (data: any) => {
     const id = data?.assistantMessageID
     const buffer = texts.get(id)
     texts.delete(id)
     if (!buffer) return
-    const content = [...buffer.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).filter(Boolean).join("\n")
-    ingest(data.sessionID, { role: "assistant", content, external_id: id })
+    const blocks = [...buffer.entries()].sort(([a], [b]) => a - b).filter(([, block]) => block.text)
+    if (blocks.length === 0) return
+    const externalID = segmented.has(id) ? `${id}:text:${blocks[0][0]}` : id
+    bound(segmented)
+    segmented.set(id, true)
+    ingest(data.sessionID, {
+      role: "assistant",
+      content: blocks.map(([, block]) => block.text).join("\n"),
+      external_id: externalID,
+      event_at: blocks[blocks.length - 1][1].at,
+    })
   }
 
-  const flushTool = (data: any) => {
+  const flushStep = (data: any) => {
+    flushText(data)
+    segmented.delete(data?.assistantMessageID)
+  }
+
+  const flushTool = (data: any, at?: string) => {
     const id = data?.id
     if (typeof id !== "string" || !id) return
     const name = toolNames.get(id) ?? "tool"
@@ -205,27 +236,28 @@ function createCapture(directory: string, ingest: Sink) {
     toolNames.delete(id)
     toolInputs.delete(id)
     const content = `[tool ${name}]\ninput: ${safeJSON(input)}\noutput: ${toolOutput(data)}`
-    ingest(data.sessionID, { role: "tool", content, external_id: id, tool_name: name })
+    ingest(data.sessionID, { role: "tool", content, external_id: id, tool_name: name, event_at: at })
   }
 
-  const handlers: Record<string, (data: any) => void> = {
+  const handlers: Record<string, (data: any, at?: string) => void> = {
     "session.inbox.enqueued": (data) => {
       const item = data?.item
-      if (item?.type !== "user" || typeof item.payload?.text !== "string") return
+      if ((item?.type !== "user" && item?.type !== "synthetic") || typeof item.payload?.text !== "string") return
       bound(prompts)
-      prompts.set(data.inboxID, item.payload.text)
+      prompts.set(data.inboxID, { text: item.payload.text, origin: item.type === "user" ? "human" : "automation" })
     },
-    "session.inbox.delivered": (data) => {
-      const text = prompts.get(data?.inboxID)
+    "session.inbox.delivered": (data, at) => {
+      const prompt = prompts.get(data?.inboxID)
       prompts.delete(data?.inboxID)
-      if (text) ingest(data.sessionID, { role: "user", content: text, external_id: data.inboxID })
+      if (!prompt?.text) return
+      ingest(data.sessionID, { role: "user", content: prompt.text, external_id: data.inboxID, origin: prompt.origin, event_at: at })
     },
     "session.inbox.cancelled": (data) => void prompts.delete(data?.inboxID),
-    "session.text.ended": (data) => {
+    "session.text.ended": (data, at) => {
       if (typeof data?.assistantMessageID !== "string" || typeof data.text !== "string") return
       bound(texts)
-      const buffer = texts.get(data.assistantMessageID) ?? new Map<number, string>()
-      buffer.set(Number(data.ordinal) || 0, data.text)
+      const buffer = texts.get(data.assistantMessageID) ?? new Map<number, TextBlock>()
+      buffer.set(Number(data.ordinal) || 0, { text: data.text, at })
       texts.set(data.assistantMessageID, buffer)
     },
     "session.step.ended": flushStep,
@@ -236,6 +268,7 @@ function createCapture(directory: string, ingest: Sink) {
       toolNames.set(data.id, data.name)
     },
     "session.tool.called": (data) => {
+      flushText(data) // the text precedes this call, so store it before the result
       if (typeof data?.id !== "string") return
       bound(toolInputs)
       toolInputs.set(data.id, data.input)
@@ -247,7 +280,7 @@ function createCapture(directory: string, ingest: Sink) {
   return (event: any): void => {
     try {
       if (event?.location?.directory !== directory || typeof event.type !== "string") return
-      handlers[event.type]?.(event.data)
+      handlers[event.type]?.(event.data, eventTime(event.created))
     } catch {
       /* best-effort: never break the agent */
     }
@@ -346,7 +379,8 @@ function contextPart(kind: string, text: string): Record<string, unknown> {
 
 function applyPlan(messages: any[], anchorIndex: number, plan: ContextPlan): void {
   const anchor = messages[anchorIndex]
-  const fresh = new Set(plan.fresh_message_ids)
+  // A message with any fresh text segment stays verbatim.
+  const fresh = new Set(plan.fresh_message_ids.map((id) => id.replace(TEXT_SEGMENT, "")))
   const recentStart = Math.min(anchorIndex, Math.max(0, messages.length - plan.fresh_tail_messages))
   let archived = 0
   for (let index = 0; plan.archive_placeholder && index < recentStart; index += 1) {

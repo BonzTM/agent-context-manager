@@ -29,7 +29,7 @@ func NewSQLite(d *DB, clock core.Clock) *SQLite {
 }
 
 const (
-	messageColumns      = "id, conversation_id, seq, role, content, token_count, tool_name, external_id, identity_hash, raw, created_at"
+	messageColumns      = "id, conversation_id, seq, role, content, token_count, tool_name, external_id, identity_hash, raw, created_at, origin, agent_id, turn_id, event_at"
 	conversationColumns = "id, agent, session_id, title, created_at, updated_at"
 )
 
@@ -148,74 +148,14 @@ func scanRoleCounts(rows *sql.Rows) ([]core.ConversationRoleCounts, error) {
 	return results, nil
 }
 
-// AppendMessage appends a message inside a transaction (message row + FTS row +
-// conversation touch). It is idempotent: a message whose deterministic ID
-// already exists is returned with created=false and nothing is written.
-func (s *SQLite) AppendMessage(ctx context.Context, in core.MessageInput) (msgOut core.Message, created bool, err error) {
-	idHash := core.IdentityHash(in.ExternalID, string(in.Role), in.Content, in.Raw)
-	msgID := core.DeriveMessageID(in.ConversationID, idHash)
-
-	tx, err := s.db.BeginTx(ctx, nil)
+// AppendMessage appends one message. It is idempotent: a message that is already
+// stored is returned with created=false and is not written again.
+func (s *SQLite) AppendMessage(ctx context.Context, in core.MessageInput) (core.Message, bool, error) {
+	outcomes, err := s.AppendBatch(ctx, core.BatchInput{ConversationID: in.ConversationID, Messages: []core.MessageInput{in}})
 	if err != nil {
-		return core.Message{}, false, fmt.Errorf("store: begin tx: %w", err)
+		return core.Message{}, false, err
 	}
-	defer rollbackOnErr(tx, &err)
-
-	// Idempotency: return the existing row untouched if we have already stored it.
-	existing, err := scanMessage(tx.QueryRowContext(ctx,
-		"SELECT "+messageColumns+" FROM messages WHERE id = ?", msgID))
-	switch {
-	case err == nil:
-		if cErr := tx.Commit(); cErr != nil {
-			return core.Message{}, false, fmt.Errorf("store: commit: %w", cErr)
-		}
-		return existing, false, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return core.Message{}, false, fmt.Errorf("store: probe message: %w", err)
-	}
-
-	var seq int64
-	if sErr := tx.QueryRowContext(ctx,
-		"SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?",
-		in.ConversationID).Scan(&seq); sErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: next seq: %w", sErr)
-	}
-
-	now := s.clock.Now().UTC()
-	msg := core.Message{
-		ID:             msgID,
-		ConversationID: in.ConversationID,
-		Seq:            seq,
-		Role:           in.Role,
-		Content:        in.Content,
-		TokenCount:     in.TokenCount,
-		ToolName:       in.ToolName,
-		ExternalID:     in.ExternalID,
-		IdentityHash:   idHash,
-		Raw:            in.Raw,
-		CreatedAt:      now,
-	}
-
-	if _, iErr := tx.ExecContext(ctx,
-		"INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		msg.ID, msg.ConversationID, msg.Seq, string(msg.Role), msg.Content, msg.TokenCount,
-		msg.ToolName, msg.ExternalID, msg.IdentityHash, msg.Raw, fmtTime(now)); iErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: insert message: %w", iErr)
-	}
-	if _, fErr := tx.ExecContext(ctx,
-		"INSERT INTO messages_fts (content, message_id, conversation_id, role) VALUES (?, ?, ?, ?)",
-		msg.Content, msg.ID, msg.ConversationID, string(msg.Role)); fErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: index message: %w", fErr)
-	}
-	if _, uErr := tx.ExecContext(ctx,
-		"UPDATE conversations SET updated_at = ? WHERE id = ?", fmtTime(now), in.ConversationID); uErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: touch conversation: %w", uErr)
-	}
-
-	if cErr := tx.Commit(); cErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: commit: %w", cErr)
-	}
-	return msg, true, nil
+	return outcomes[0].Message, outcomes[0].Created, nil
 }
 
 // GetMessage loads a message by ID.
@@ -313,8 +253,7 @@ func (s *SQLite) searchFTS(ctx context.Context, q core.SearchQuery, limit int) (
 		return nil, nil
 	}
 	query := `
-SELECT m.id, m.conversation_id, m.seq, m.role, m.content, m.token_count, m.tool_name,
-       m.external_id, m.identity_hash, m.raw, m.created_at,
+SELECT ` + prefixedMessageColumns() + `,
        snippet(messages_fts, 0, '[', ']', '…', 12) AS snip,
        bm25(messages_fts) AS score
 FROM messages_fts
@@ -335,8 +274,7 @@ func (s *SQLite) searchSubstr(ctx context.Context, q core.SearchQuery, limit int
 		return nil, nil
 	}
 	query := `
-SELECT m.id, m.conversation_id, m.seq, m.role, m.content, m.token_count, m.tool_name,
-       m.external_id, m.identity_hash, m.raw, m.created_at,
+SELECT ` + prefixedMessageColumns() + `,
        '' AS snip, 0.0 AS score
 FROM messages m
 WHERE instr(lower(m.content), lower(?)) > 0`
@@ -360,22 +298,13 @@ func (s *SQLite) queryHits(ctx context.Context, query string, args []any, withSn
 	var out []core.SearchHit
 	for rows.Next() {
 		var (
-			m         core.Message
-			role      string
-			createdAt string
-			snip      string
-			score     float64
+			snip  string
+			score float64
 		)
-		if sErr := rows.Scan(&m.ID, &m.ConversationID, &m.Seq, &role, &m.Content, &m.TokenCount,
-			&m.ToolName, &m.ExternalID, &m.IdentityHash, &m.Raw, &createdAt, &snip, &score); sErr != nil {
+		m, sErr := scanMessage(rows, &snip, &score)
+		if sErr != nil {
 			return nil, fmt.Errorf("store: scan hit: %w", sErr)
 		}
-		m.Role = core.Role(role)
-		t, tErr := parseTime(createdAt)
-		if tErr != nil {
-			return nil, tErr
-		}
-		m.CreatedAt = t
 		if !withSnippet || snip == "" {
 			snip = truncate(m.Content, 200)
 		}
@@ -400,22 +329,26 @@ func (s *SQLite) Stats(ctx context.Context) (core.Stats, error) {
 	return st, nil
 }
 
-func scanMessage(sc rowScanner) (core.Message, error) {
-	var (
-		m         core.Message
-		role      string
-		createdAt string
-	)
-	if err := sc.Scan(&m.ID, &m.ConversationID, &m.Seq, &role, &m.Content, &m.TokenCount,
-		&m.ToolName, &m.ExternalID, &m.IdentityHash, &m.Raw, &createdAt); err != nil {
+// scanMessage reads messageColumns, then any extra columns the query selected.
+func scanMessage(sc rowScanner, extra ...any) (core.Message, error) {
+	var m core.Message
+	var role, createdAt, origin, eventAt string
+	dest := append([]any{
+		&m.ID, &m.ConversationID, &m.Seq, &role, &m.Content, &m.TokenCount,
+		&m.ToolName, &m.ExternalID, &m.IdentityHash, &m.Raw, &createdAt, &origin, &m.AgentID, &m.TurnID, &eventAt,
+	}, extra...)
+	if err := sc.Scan(dest...); err != nil {
 		return core.Message{}, err
 	}
 	m.Role = core.Role(role)
-	t, err := parseTime(createdAt)
-	if err != nil {
+	m.Origin = core.Origin(origin)
+	var err error
+	if m.CreatedAt, err = parseTime(createdAt); err != nil {
 		return core.Message{}, err
 	}
-	m.CreatedAt = t
+	if m.EventAt, err = parseOptionalTime(eventAt); err != nil {
+		return core.Message{}, err
+	}
 	return m, nil
 }
 
@@ -483,4 +416,19 @@ func parseTime(s string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("store: parse time %q: %w", s, err)
 	}
 	return t, nil
+}
+
+// fmtOptionalTime and parseOptionalTime map the zero time to an empty column.
+func fmtOptionalTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return fmtTime(t)
+}
+
+func parseOptionalTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	return parseTime(s)
 }

@@ -53,6 +53,49 @@ Notes:
   an earlier acm release is still at `~/.config/opencode/plugin/acm.ts`, the
   installer prints a note with the `rm` command; it never deletes the file.
 
+## Turn order, origin, and completeness
+
+Stored `seq` follows the order in which things happened in the host turn.
+
+- **Transcript catch-up.** Claude Code, Codex, and Antigravity payloads name a
+  transcript file. At every prompt, tool, and stop hook, `acm` first stores the
+  assistant text added since the last hook, then the hook's own message. A
+  per-transcript cursor holds the byte offset and a hash of the text before it,
+  so each hook reads only the new part. If the file was truncated or replaced,
+  the hash does not match and `acm` reads from the start; source ids prevent
+  duplicates. There is no line limit. A line over 16 MB is skipped.
+- **Late text.** A host can write its transcript after it fires a hook. Such text
+  is placed by its host timestamp, before the messages that followed it. Rows
+  that a summary already covers keep their `seq`, so text older than the
+  summarized history is placed directly after that history.
+- **Final answer.** Claude Code and Codex `Stop` payloads, and the Codex `notify`
+  payload, carry the final answer. `acm` stores it at once and recognizes the
+  same text when the transcript or the other channel reports it.
+- **Origin.** Each user-role message has an `origin`: `human`, `automation`, or
+  `unknown`. `acm` uses `automation` only on host evidence.
+- **Subagents.** `agent_id` names the host subagent that produced a row. It is
+  empty for the main agent.
+
+| Host | Order comes from | `origin` comes from | `agent_id` |
+|------|------------------|---------------------|------------|
+| Claude Code | Transcript timestamps | Transcript `origin` and `promptSource`; wrapper tags such as `<task-notification>` | Hook payload |
+| Codex | Rollout timestamps | Rollout `turn_trigger`; `codex exec` turns stay `unknown` | Hook payload |
+| OpenCode | Plugin event order and event times | Inbox item type: `user` or `synthetic` | Not used; a subagent has its own session |
+| Antigravity | Transcript `created_at` | `lastUserInput` is `human`; a prompt to a subagent conversation is `automation` | Not used; a subagent has its own conversation |
+
+Known limits:
+
+- Claude Code writes subagent text to separate files. `acm` stores a subagent's
+  tool calls, not its text.
+- Claude Code reports a failed tool call through `PostToolUseFailure`. `acm hook`
+  accepts that event, but the installer does not register it yet.
+- Antigravity timestamps have a resolution of one second. Text that Antigravity
+  writes after the hook, in the same second as a tool call, can be stored after
+  that call.
+- Parallel tool calls are stored in the order in which their hooks started.
+
+---
+
 The per-project setup below remains available (omit `--global`) when you prefer
 committable, repo-scoped configuration.
 
@@ -63,8 +106,8 @@ committable, repo-scoped configuration.
 `acm init claude-code` generates:
 
 - `settings.snippet.json` — hooks for `UserPromptSubmit` (capture + recall),
-  `PostToolUse` (capture), and `Stop` (assistant-turn capture from the session
-  transcript + opportunistic compaction), plus a permission entry allowing the
+  `PostToolUse` (capture), and `Stop` (final-answer capture + opportunistic
+  compaction), each preceded by transcript catch-up, plus a permission entry allowing the
   `acm` command so drill-down does not prompt.
 - `CLAUDE.acm.md` — the drill-down instruction block.
 
@@ -85,7 +128,7 @@ Codex loads hooks from `hooks.json` (user-level `~/.codex/hooks.json`, or
 `<repo>/.codex/hooks.json` for a trusted project). `acm init codex` generates:
 
 - `hooks.snippet.json` — `UserPromptSubmit` (capture + recall), `PostToolUse`
-  (capture), and `Stop` (idempotent rollout reconciliation) hooks.
+  (capture), and `Stop` (final answer) hooks, each preceded by rollout catch-up.
 - `AGENTS.acm.md` — the drill-down instruction block.
 
 **Setup** (or just run `acm init --global codex`, which does all of this)
@@ -103,10 +146,11 @@ drill-down commands run without repeated prompts.
 
 `acm doctor` verifies the executable, top-level notify command, all three hooks,
 owner-only database modes, latest Codex capture time, and conversations with
-prompts but no assistant rows. To recover assistant turns missed by an older or
+prompts but no assistant rows. To recover assistant text missed by an older or
 broken integration, preview `acm backfill`, then persist the reported missing
-turns with `acm backfill --apply`. Rollout scans and repeated applies are bounded
-and idempotent by Codex turn ID.
+messages with `acm backfill --apply`. Backfill also reads Claude Code and
+Antigravity transcripts; use `--agent` to select one host. Recovered rows carry
+the host's event time. Repeated applies are idempotent.
 
 Codex compresses older rollouts in place (`<rollout>.jsonl.zst`) and moves
 archived threads to `~/.codex/archived_sessions/`. Backfill reads the recorded
@@ -134,10 +178,12 @@ creates one plugin instance per project directory, and each instance runs `acm`
 in that directory:
 
 - **Capture.** The plugin reads OpenCode's session event stream. It ingests a
-  user prompt when its inbox item is delivered, an assistant step's text when
-  the step ends, and each tool call when it succeeds or fails. Ingestion is
-  serialized and idempotent. The stream is not replayed after a disconnect, so
-  events emitted while the plugin reconnects are not captured.
+  user prompt when its inbox item is delivered, an assistant step's text before
+  the step's next tool call or when the step ends, and each tool call when it
+  succeeds or fails. Prompts that OpenCode generates are captured with origin
+  `automation`. Ingestion is serialized and idempotent. The stream is not
+  replayed after a disconnect, so events emitted while the plugin reconnects are
+  not captured.
 - **Active window.** Before each model request, the session `context` hook
   requests a bounded, versioned plan from `acm opencode-context`. The binary
   archives messages outside the protected count-and-token tail, assembles active
@@ -184,11 +230,13 @@ Antigravity-specific details handled automatically by `acm hook --agent antigrav
   `{"injectSteps":[{"systemMessage":{"systemMessage":"<acm-recall>..."}}]}`; on
   all other hook exits it emits `{}` so Antigravity's strict protojson parser
   never logs a parse error.
-- **Full transcript reconciliation.** Antigravity's `PostToolUse` payload
-  includes tool arguments and errors (`toolCall`, `error`) without tool stdout.
-  On `Stop`, `acm` prefers the sibling `transcript_full.jsonl` over compact
+- **Tool output.** Current versions send the tool's text output in the
+  `PostToolUse` field `result` (documented, and present in CLI 1.6.4). `acm`
+  stores it with the arguments and `error`. When a version omits it, only the
+  arguments and error are stored.
+- **Full transcript reconciliation.** `acm` prefers the sibling `transcript_full.jsonl` over compact
   `transcript.jsonl` (which truncates long responses around 4 KB) so assistant
-  turns are captured losslessly and idempotently by step index.
+  text is captured losslessly and idempotently by step index.
 
 `acm doctor` checks `~/.gemini/config/hooks.json` whenever an `"acm"` hook block
 or Antigravity conversations are present, verifying all three hooks, `acm` on

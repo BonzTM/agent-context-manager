@@ -33,7 +33,7 @@ type ScrubTarget struct {
 func ScrubTargets() []ScrubTarget {
 	return []ScrubTarget{
 		{Table: "conversations", key: "id", Columns: []string{"title", "session_id"}},
-		{Table: "messages", key: "id", Columns: []string{"content", "raw", "tool_name", "external_id"}},
+		{Table: "messages", key: "id", Columns: []string{"content", "raw", "tool_name", "external_id", "turn_id", "agent_id"}},
 		{Table: "summaries", key: "id", Columns: []string{"content"}},
 		{Table: "large_files", key: "id", Columns: []string{"exploration_summary"}},
 		{Table: "messages_fts", key: "message_id", Columns: []string{"content"}},

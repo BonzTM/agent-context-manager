@@ -257,7 +257,7 @@ func TestApplyRedactsRequestMetadata(t *testing.T) {
 	filtered, _, err := policy.Apply(core.IngestRequest{
 		Agent: core.AgentOpenCode, SessionID: assignmentText, Title: "Rotate " + assignmentText,
 		Messages: []core.IngestMessage{
-			{Role: core.RoleTool, Content: "x", ToolName: "t " + assignmentText, ExternalID: assignmentText + "1"},
+			{Role: core.RoleTool, Content: "x", ToolName: "t " + assignmentText, ExternalID: assignmentText + "1", TurnID: assignmentText, AgentID: assignmentText},
 			{Role: core.RoleTool, Content: "x", ToolName: "Bash", ExternalID: assignmentText + "2"},
 		},
 	})

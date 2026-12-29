@@ -20,6 +20,10 @@ var migrationsFS embed.FS
 // migrationsDialect is goose's dialect identifier for SQLite.
 const migrationsDialect = "sqlite3"
 
+// maxMigrationAttempts exceeds the number of migration steps, since each lost
+// race means another process committed at least one step.
+const maxMigrationAttempts = 16
+
 // gooseMu serializes all goose use: goose configures package-level state
 // (SetBaseFS/SetDialect), so concurrent MigrateUp/SchemaVersion calls — e.g.
 // parallel tests opening independent stores — would race without it.
@@ -39,10 +43,24 @@ func (d *DB) MigrateUp(ctx context.Context) error {
 	if err := goose.SetDialect(migrationsDialect); err != nil {
 		return fmt.Errorf("store: set goose dialect %q: %w", migrationsDialect, err)
 	}
-	if err := goose.UpContext(ctx, d.sql, "migrations"); err != nil {
+	if err := d.applyMigrations(ctx); err != nil {
 		return fmt.Errorf("store: apply migrations: %w", err)
 	}
 	return nil
+}
+
+// applyMigrations retries because goose reads the schema version before it takes
+// the write lock. When parallel hooks open a database that needs migrating, the
+// losers try to apply steps the winner has committed and fail; a new attempt
+// sees the current version.
+func (d *DB) applyMigrations(ctx context.Context) error {
+	var err error
+	for range maxMigrationAttempts {
+		if err = goose.UpContext(ctx, d.sql, "migrations"); err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
 }
 
 // SchemaVersion reports the current goose schema version applied to the DB.

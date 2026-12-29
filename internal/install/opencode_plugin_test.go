@@ -21,7 +21,7 @@ printf '%s\t%s\n' "$*" "$input" >> "$ACM_FAKE_LOG"
 if [ "$1" = "opencode-context" ]; then cat "$ACM_FAKE_PLAN"; fi
 `
 
-const fakePlan = `{"version":1,"fresh_tail_messages":2,"fresh_message_ids":["msg_old_fresh"],` +
+const fakePlan = `{"version":1,"fresh_tail_messages":2,"fresh_message_ids":["msg_old_fresh:text:1"],` +
 	`"summary_refs":["sum_1"],"archive_placeholder":"[Archived by acm: sum_1]","summary_text":"summary of old turns",` +
 	`"recall_text":"<acm-recall>hit</acm-recall>","resume_note":"[Archived by acm: resume note]"}`
 
@@ -121,17 +121,36 @@ func ingestedMessage(t *testing.T, call replayCall) map[string]any {
 	return payload.Messages[0]
 }
 
+func optionalField(t *testing.T, msg map[string]any, key string) string {
+	t.Helper()
+	value, present := msg[key]
+	if !present {
+		return ""
+	}
+	text, ok := value.(string)
+	if !ok {
+		t.Fatalf("%s = %v, want a string", key, value)
+	}
+	return text
+}
+
 func TestOpencodePluginCapturesV2Events(t *testing.T) {
 	calls, _ := runReplay(t)
-	want := []struct{ args, role, id, content string }{
+	want := []struct{ args, role, id, content, origin, eventAt string }{
 		{args: "doctor"},
-		{"ingest", "user", "msg_user1", "Use the bash tool to run: echo acm-probe-ok"},
-		{"ingest", "tool", "toolu_1", "[tool shell]\ninput: {\"command\":\"echo acm-probe-ok\"}\noutput: acm-probe-ok\n"},
-		{"ingest", "assistant", "msg_step2", "done\nsecond block"},
-		{"ingest", "tool", "toolu_2", "[tool read]\ninput: {}\noutput: file not found"},
+		{args: "ingest", role: "user", id: "msg_user1", content: "Use the bash tool to run: echo acm-probe-ok", origin: "human"},
+		{args: "ingest", role: "tool", id: "toolu_1", content: "[tool shell]\ninput: {\"command\":\"echo acm-probe-ok\"}\noutput: acm-probe-ok\n"},
+		{args: "ingest", role: "assistant", id: "msg_step2", content: "done\nsecond block"},
+		{args: "ingest", role: "tool", id: "toolu_2", content: "[tool read]\ninput: {}\noutput: file not found"},
+		{args: "ingest", role: "user", id: "msg_synthetic", content: "background task finished", origin: "automation", eventAt: "2026-06-21T00:00:01.000Z"},
+		// Text is stored before the result of the tool call that follows it, and
+		// text after a call in the same step is a separate message.
+		{args: "ingest", role: "assistant", id: "msg_step4", content: "checking the file", eventAt: "2026-06-21T00:00:02.000Z"},
+		{args: "ingest", role: "assistant", id: "msg_step4:text:1", content: "now the second one", eventAt: "2026-06-21T00:00:03.000Z"},
+		{args: "ingest", role: "tool", id: "toolu_3", content: "[tool read]\ninput: {\"path\":\"a.txt\"}\noutput: contents", eventAt: "2026-06-21T00:00:04.000Z"},
 		// The context hook ingests its anchor before planning; the acmContext
 		// part already on the anchor is not part of the captured prompt.
-		{"ingest", "user", "msg_new", "new question"},
+		{args: "ingest", role: "user", id: "msg_new", content: "new question"},
 		{args: "opencode-context"},
 	}
 	if len(calls) != len(want) {
@@ -147,6 +166,12 @@ func TestOpencodePluginCapturesV2Events(t *testing.T) {
 		msg := ingestedMessage(t, calls[i])
 		if msg["role"] != w.role || msg["external_id"] != w.id || msg["content"] != w.content {
 			t.Fatalf("call %d: got %v, want role=%s id=%s content=%q", i, msg, w.role, w.id, w.content)
+		}
+		if got := optionalField(t, msg, "origin"); got != w.origin {
+			t.Fatalf("call %d: origin %q, want %q", i, got, w.origin)
+		}
+		if got := optionalField(t, msg, "event_at"); got != w.eventAt {
+			t.Fatalf("call %d: event_at %q, want %q", i, got, w.eventAt)
 		}
 	}
 }

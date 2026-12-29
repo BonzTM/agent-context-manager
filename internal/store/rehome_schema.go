@@ -30,6 +30,13 @@ var rehomeTables = map[string]rehomeTable{
 	"summary_expansions": {where: "summary_id" + ownedBySummary, keys: []string{"summary_id"}},
 	"large_files":        {where: "conversation_id = ?", keys: []string{"id"}, exempt: []string{"storage_uri"}},
 	"context_items":      {where: "conversation_id = ?", keys: []string{"conversation_id", "ordinal"}},
+	"message_aliases":    {where: "conversation_id = ?", keys: []string{"conversation_id", "identity_hash"}},
+	// A target cursor wins over a moved one. Reading a part of a transcript
+	// twice is harmless, because its messages deduplicate.
+	"transcript_cursors": {
+		where: "conversation_id = ?", keys: []string{"conversation_id", "path"},
+		exempt: []string{"byte_offset", "fingerprint", "state", "updated_at"},
+	},
 }
 
 // inBatch replaces " = ?" in a rule to select a JSON array of conversations.
@@ -38,7 +45,8 @@ const inBatch = " IN (SELECT value FROM json_each(?))"
 // rehomeDeleteOrder names every table, with dependent rows before their owners.
 var rehomeDeleteOrder = []string{
 	"messages_fts", "summaries_fts", "summary_messages", "summary_parents", "summary_expansions",
-	"large_files", "context_items", "conversation_pins", "messages", "summaries", "conversations",
+	"large_files", "context_items", "conversation_pins", "message_aliases", "transcript_cursors",
+	"messages", "summaries", "conversations",
 }
 
 // rehomeSearchTables are rebuilt from their base table, so their columns are

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -38,11 +39,14 @@ func newHookCmd(a *app) *cobra.Command {
 			"  UserPromptSubmit       capture the prompt and inject recalled context\n" +
 			"  PreInvocation          (Antigravity) capture prompt & inject recall on invocationNum == 0\n" +
 			"  PostToolUse            capture a tool call/result\n" +
-			"  Stop                   capture assistant turns from the session transcript,\n" +
-			"                         then compact if over budget\n" +
+			"  PostToolUseFailure     (Claude Code) capture a failed tool call\n" +
+			"  Stop                   capture the final answer, then compact if over budget\n" +
 			"  agent-turn-complete    (Codex notify) capture user + final assistant\n" +
 			"                         message, then compact if over budget\n" +
 			"  SessionStart           no-op for capture\n\n" +
+			"When the payload names a transcript, every event except SessionStart first\n" +
+			"stores the assistant text added to it since the last hook, so text precedes\n" +
+			"the tool result that follows it.\n\n" +
 			"Recall searches messages and summaries (OR over prompt terms) before the prompt\n" +
 			"is stored, excluding the current raw tail. Recall is best-effort: a search\n" +
 			"failure is logged and never blocks capture.\n\n" +
@@ -68,6 +72,7 @@ func (options *hookOptions) bindFlags(cmd *cobra.Command) {
 }
 
 func (options *hookOptions) run(a *app, cmd *cobra.Command, args []string) error {
+	receivedAt := clock.Now() // before any lock wait, so parallel hooks keep their order
 	agent, payload, err := options.validateAndRead(cmd.InOrStdin(), args)
 	if err != nil {
 		return err
@@ -75,11 +80,11 @@ func (options *hookOptions) run(a *app, cmd *cobra.Command, args []string) error
 	if wErr := a.applyHookWorkDir(payload); wErr != nil {
 		return wErr
 	}
-	request, err := agents.Capture(agent, options.event, payload)
+	capture, err := agents.Capture(agent, options.event, payload)
 	if err != nil {
 		return err
 	}
-	if agent == core.AgentAntigravity && options.event == agents.EventPreInvocation && len(request.Messages) == 0 {
+	if agent == core.AgentAntigravity && options.event == agents.EventPreInvocation && len(capture.Messages) == 0 {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), "{}")
 		return err
 	}
@@ -89,11 +94,11 @@ func (options *hookOptions) run(a *app, cmd *cobra.Command, args []string) error
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	emitted, err := options.handleRecall(ctx, a, cmd, sq, agent, request)
+	emitted, err := options.handleRecall(ctx, a, cmd, sq, agent, capture.IngestRequest)
 	if err != nil {
 		return err
 	}
-	if pErr := options.persistCapture(ctx, a, sq, a.coreService(sq), request); pErr != nil {
+	if pErr := options.persistCapture(ctx, a, sq, capture, receivedAt); pErr != nil {
 		return pErr
 	}
 	if agent == core.AgentAntigravity && !emitted {
@@ -121,15 +126,6 @@ func (options *hookOptions) validateAndRead(stdin io.Reader, args []string) (cor
 	return agent, payload, nil
 }
 
-func (options *hookOptions) captureRequest(stdin io.Reader, args []string) (core.Agent, core.IngestRequest, error) {
-	agent, payload, err := options.validateAndRead(stdin, args)
-	if err != nil {
-		return agent, core.IngestRequest{}, err
-	}
-	request, err := agents.Capture(agent, options.event, payload)
-	return agent, request, err
-}
-
 func (options *hookOptions) handleRecall(ctx context.Context, a *app, cmd *cobra.Command, sq *store.SQLite, agent core.Agent, request core.IngestRequest) (bool, error) {
 	if !isRecallEvent(options.event) || len(request.Messages) == 0 || options.recall == 0 || a.policy.Mode(request.SessionID) == privacy.SessionIgnore {
 		return false, nil
@@ -150,20 +146,21 @@ func isRecallEvent(event string) bool {
 	return event == agents.EventUserPromptSubmit || event == agents.EventPreInvocation
 }
 
-func (options *hookOptions) persistCapture(ctx context.Context, a *app, sq *store.SQLite, service *core.Service, request core.IngestRequest) error {
-	if request.SessionID == "" || len(request.Messages) == 0 {
+func (options *hookOptions) persistCapture(ctx context.Context, a *app, sq *store.SQLite, capture agents.HookCapture, receivedAt time.Time) error {
+	if capture.SessionID == "" || options.event == agents.EventSessionStart || a.policy.Mode(capture.SessionID) != privacy.SessionCapture {
 		return nil
 	}
-	result, err := service.Ingest(ctx, request)
+	conversationID, err := a.ingestHook(ctx, sq, capture, receivedAt)
 	if err != nil {
 		return err
 	}
-	if options.noCompact || (options.event != agents.EventStop && options.event != agents.EventTurnComplete) {
+	turnEnded := options.event == agents.EventStop || options.event == agents.EventTurnComplete
+	if options.noCompact || !turnEnded || conversationID == "" {
 		return nil
 	}
 	compactor := a.newCompactor(sq, engine.DefaultConfig(), nil)
-	if _, err := compactor.Compact(ctx, result.ConversationID); err != nil {
-		a.logger.Warn("opportunistic compaction failed", "conversation", result.ConversationID, "error", err)
+	if _, err := compactor.Compact(ctx, conversationID); err != nil {
+		a.logger.Warn("opportunistic compaction failed", "conversation", conversationID, "error", err)
 	}
 	return nil
 }

@@ -105,6 +105,8 @@ func (policy *Policy) redactMessage(message core.IngestMessage) (core.IngestMess
 	redacted.Raw, _ = policy.RedactText(message.Raw)
 	redacted.ToolName, _ = policy.RedactText(message.ToolName)
 	redacted.ExternalID, _ = policy.RedactIdentifier(message.ExternalID)
+	redacted.TurnID, _ = policy.RedactIdentifier(message.TurnID)
+	redacted.AgentID, _ = policy.RedactIdentifier(message.AgentID)
 	return redacted, redacted != message
 }
 

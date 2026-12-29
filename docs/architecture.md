@@ -36,6 +36,8 @@ Claude Code and Codex are augmented alongside their own context handling.
 
 Every permitted message is filtered and redacted before it reaches the
 `messages` table or FTS. The resulting canonical message is retained before any compaction.
+Rows are ordered by `seq`, which follows host event time. A late row can shift
+later rows, but never a row that a summary covers.
 Each message carries an identity hash derived from its source event ID, its raw
 hook payload, or finally its role and content for direct imports with neither.
 This makes source-event replay a no-op without collapsing equal text from two
@@ -247,7 +249,9 @@ same bounded feedback/retry path as processor errors.
 | Table | Purpose |
 |-------|---------|
 | `conversations` | One row per agent session (keyed by agent + session id) |
-| `messages` | Verbatim, append-only message store |
+| `messages` | Verbatim message store with origin, subagent, turn, and event time |
+| `message_aliases` | Second source ids of messages that a host reported twice |
+| `transcript_cursors` | How far each host transcript has been read |
 | `messages_fts` | Full-text index over message content |
 | `summaries` | Summary DAG nodes (leaf and condensed) with their provenance |
 | `summary_messages` | Lossless pointers: leaf → source messages |
