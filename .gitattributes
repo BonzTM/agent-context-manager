@@ -1,0 +1,2 @@
+# A Windows checkout must embed and test the same bytes as Linux.
+* text=auto eol=lf

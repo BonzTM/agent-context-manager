@@ -18,7 +18,7 @@
 
 ## Gates
 
-- [ ] `make verify` is green locally (tidy, fmt-check, lint, vet, test, race, vuln, build).
+- [ ] `make verify` is green locally (`make help` lists its stages).
 - [ ] Tests added or updated that prove the actual behavior change.
 - [ ] Docs and `.env.example` updated for any new or changed config key.
 - [ ] `CHANGELOG.md` entry added for every operator-visible change (behavior, config, migration, contract).

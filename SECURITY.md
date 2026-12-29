@@ -29,4 +29,18 @@ reports promptly and will keep you informed as we investigate and remediate.
 
 ## Supported versions
 
-The project is pre-1.0. Security fixes are applied to the latest release.
+Security fixes are applied to the latest release.
+
+## Verify a release
+
+Releases after 1.4.0 have a signed build provenance and an SBOM
+(`acm-<version>.spdx.json`). Check a downloaded archive with the
+[GitHub CLI](https://cli.github.com/manual/gh_attestation_verify):
+
+```sh
+gh attestation verify acm-<version>-linux-amd64.tar.gz \
+  --repo bonztm/agent-context-manager
+```
+
+The `.sha256` file next to each archive finds a damaged download. It does not
+prove who built the archive.
