@@ -196,8 +196,8 @@ func findSlot(ctx context.Context, tx *sql.Tx, in core.MessageInput) (*core.Mess
 // byIdentity finds a message by its own identity hash or by an alias.
 func byIdentity(ctx context.Context, tx *sql.Tx, conversationID, hash string) (*core.Message, error) {
 	queries := []string{
-		"SELECT " + messageColumns + " FROM messages WHERE conversation_id = ? AND identity_hash = ?",
-		"SELECT " + prefixedMessageColumns("m") + ` FROM message_aliases a JOIN messages m ON m.id = a.message_id
+		selectMessages + " WHERE conversation_id = ? AND identity_hash = ?",
+		"SELECT " + prefixedMessageColumns() + ` FROM message_aliases a JOIN messages m ON m.id = a.message_id
 WHERE a.conversation_id = ? AND a.identity_hash = ?`,
 	}
 	for _, query := range queries {
@@ -236,8 +236,8 @@ func claimFinal(ctx context.Context, tx *sql.Tx, in core.MessageInput, hash stri
 // for the same turn. A final answer without a usable turn ID matches the text
 // stored since the last prompt.
 func findTwin(ctx context.Context, tx *sql.Tx, in core.MessageInput, hash string) (*core.Message, error) {
-	const byTurn = " WHERE conversation_id = ? AND turn_id = ? AND turn_id <> '' AND role = ? AND agent_id = ? ORDER BY seq DESC LIMIT ?"
-	const sincePrompt = ` WHERE conversation_id = ? AND seq > COALESCE((SELECT seq FROM messages
+	const byTurn = selectMessages + " WHERE conversation_id = ? AND turn_id = ? AND turn_id <> '' AND role = ? AND agent_id = ? ORDER BY seq DESC LIMIT ?"
+	const sincePrompt = selectMessages + ` WHERE conversation_id = ? AND seq > COALESCE((SELECT seq FROM messages
 WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1), 0) AND role = ? AND agent_id = ? ORDER BY seq DESC LIMIT ?`
 	rows, err := queryMessages(ctx, tx, byTurn, in.ConversationID, in.TurnID, string(in.Role), in.AgentID, maxTwinCandidates)
 	if err != nil {
@@ -262,8 +262,11 @@ WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1), 0) AND r
 	return nil, nil //nolint:nilnil // nil means "no twin", which is not an error
 }
 
-func queryMessages(ctx context.Context, tx *sql.Tx, where string, args ...any) ([]core.Message, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT "+messageColumns+" FROM messages"+where, args...)
+// selectMessages starts a query whose rows scanMessage reads.
+const selectMessages = "SELECT " + messageColumns + " FROM messages"
+
+func queryMessages(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]core.Message, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: query messages: %w", err)
 	}
@@ -331,8 +334,8 @@ func applyOriginHint(ctx context.Context, tx *sql.Tx, conversationID string, hin
 	if hint.TurnID == "" || !hint.Origin.Valid() || hint.Origin == core.OriginUnknown {
 		return nil
 	}
-	prompts, err := queryMessages(ctx, tx, " WHERE conversation_id = ? AND turn_id = ? AND turn_id <> '' AND role = 'user' ORDER BY seq",
-		conversationID, hint.TurnID)
+	prompts, err := queryMessages(ctx, tx,
+		selectMessages+" WHERE conversation_id = ? AND turn_id = ? AND turn_id <> '' AND role = 'user' ORDER BY seq", conversationID, hint.TurnID)
 	if err != nil {
 		return err
 	}

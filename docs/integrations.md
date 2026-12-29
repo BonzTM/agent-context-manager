@@ -181,8 +181,9 @@ in that directory:
   user prompt when its inbox item is delivered, an assistant step's text before
   the step's next tool call or when the step ends, and each tool call when it
   succeeds or fails. Prompts that OpenCode generates are captured with origin
-  `automation`. Ingestion is serialized and idempotent. The stream is not replayed after a disconnect, so
-  events emitted while the plugin reconnects are not captured.
+  `automation`. Ingestion is serialized and idempotent. The stream is not
+  replayed after a disconnect, so events emitted while the plugin reconnects are
+  not captured.
 - **Active window.** Before each model request, the session `context` hook
   requests a bounded, versioned plan from `acm opencode-context`. The binary
   archives messages outside the protected count-and-token tail, assembles active

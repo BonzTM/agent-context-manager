@@ -253,7 +253,7 @@ func (s *SQLite) searchFTS(ctx context.Context, q core.SearchQuery, limit int) (
 		return nil, nil
 	}
 	query := `
-SELECT ` + prefixedMessageColumns("m") + `,
+SELECT ` + prefixedMessageColumns() + `,
        snippet(messages_fts, 0, '[', ']', '…', 12) AS snip,
        bm25(messages_fts) AS score
 FROM messages_fts
@@ -274,7 +274,7 @@ func (s *SQLite) searchSubstr(ctx context.Context, q core.SearchQuery, limit int
 		return nil, nil
 	}
 	query := `
-SELECT ` + prefixedMessageColumns("m") + `,
+SELECT ` + prefixedMessageColumns() + `,
        '' AS snip, 0.0 AS score
 FROM messages m
 WHERE instr(lower(m.content), lower(?)) > 0`
@@ -333,11 +333,11 @@ func (s *SQLite) Stats(ctx context.Context) (core.Stats, error) {
 func scanMessage(sc rowScanner, extra ...any) (core.Message, error) {
 	var m core.Message
 	var role, createdAt, origin, eventAt string
-	dest := []any{
+	dest := append([]any{
 		&m.ID, &m.ConversationID, &m.Seq, &role, &m.Content, &m.TokenCount,
 		&m.ToolName, &m.ExternalID, &m.IdentityHash, &m.Raw, &createdAt, &origin, &m.AgentID, &m.TurnID, &eventAt,
-	}
-	if err := sc.Scan(append(dest, extra...)...); err != nil {
+	}, extra...)
+	if err := sc.Scan(dest...); err != nil {
 		return core.Message{}, err
 	}
 	m.Role = core.Role(role)

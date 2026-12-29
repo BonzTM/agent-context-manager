@@ -119,6 +119,19 @@ func ingestedMessage(t *testing.T, call replayCall) map[string]any {
 	return payload.Messages[0]
 }
 
+func optionalField(t *testing.T, msg map[string]any, key string) string {
+	t.Helper()
+	value, present := msg[key]
+	if !present {
+		return ""
+	}
+	text, ok := value.(string)
+	if !ok {
+		t.Fatalf("%s = %v, want a string", key, value)
+	}
+	return text
+}
+
 func TestOpencodePluginCapturesV2Events(t *testing.T) {
 	calls, _ := runReplay(t)
 	want := []struct{ args, role, id, content, origin, eventAt string }{
@@ -152,11 +165,11 @@ func TestOpencodePluginCapturesV2Events(t *testing.T) {
 		if msg["role"] != w.role || msg["external_id"] != w.id || msg["content"] != w.content {
 			t.Fatalf("call %d: got %v, want role=%s id=%s content=%q", i, msg, w.role, w.id, w.content)
 		}
-		if origin, _ := msg["origin"].(string); origin != w.origin {
-			t.Fatalf("call %d: origin %q, want %q", i, origin, w.origin)
+		if got := optionalField(t, msg, "origin"); got != w.origin {
+			t.Fatalf("call %d: origin %q, want %q", i, got, w.origin)
 		}
-		if at, _ := msg["event_at"].(string); at != w.eventAt {
-			t.Fatalf("call %d: event_at %q, want %q", i, at, w.eventAt)
+		if got := optionalField(t, msg, "event_at"); got != w.eventAt {
+			t.Fatalf("call %d: event_at %q, want %q", i, got, w.eventAt)
 		}
 	}
 }

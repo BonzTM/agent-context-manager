@@ -129,11 +129,9 @@ func Capture(agent core.Agent, event string, payload []byte) (HookCapture, error
 		msgs[i].AgentID = h.AgentID
 	}
 	return HookCapture{
-		IngestRequest: core.IngestRequest{
-			Agent:     agent,
-			SessionID: firstNonEmpty(h.SessionID, h.ThreadID, h.ConversationID),
-			Messages:  msgs,
-		},
+		Agent:      agent,
+		SessionID:  firstNonEmpty(h.SessionID, h.ThreadID, h.ConversationID),
+		Messages:   msgs,
 		Transcript: transcriptSource(agent, h),
 	}, nil
 }

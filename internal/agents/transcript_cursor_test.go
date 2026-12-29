@@ -35,7 +35,7 @@ func readFrom(t *testing.T, agent core.Agent, path string, cursor core.Transcrip
 
 func assertIDs(t *testing.T, batch TranscriptBatch, want ...string) {
 	t.Helper()
-	var got []string
+	got := make([]string, 0, len(batch.Messages))
 	for _, m := range batch.Messages {
 		got = append(got, m.ExternalID)
 	}
@@ -103,7 +103,7 @@ func TestReadTranscriptResumesInAnArchivedCompressedCopy(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	writeZstd(t, filepath.Join(home, "archived_sessions", "rollout-x.jsonl.zst"), oneTurnRollout)
+	writeCompressedRollout(t, filepath.Join(home, "archived_sessions", "rollout-x.jsonl.zst"))
 
 	batch := readFrom(t, core.AgentCodex, path, cursor)
 	assertIDs(t, batch, "a1")

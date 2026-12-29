@@ -23,7 +23,7 @@ func readWhole(agent core.Agent, path string) ([]core.IngestMessage, TranscriptR
 	return batch.Messages, batch.Report, err
 }
 
-func writeZstd(t *testing.T, path, content string) {
+func writeCompressedRollout(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func writeZstd(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = encoder.Close() }()
-	if err := os.WriteFile(path, encoder.EncodeAll([]byte(content), nil), 0o600); err != nil {
+	if err := os.WriteFile(path, encoder.EncodeAll([]byte(oneTurnRollout), nil), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -50,7 +50,7 @@ func assertOneTurn(t *testing.T, messages []core.IngestMessage, err error) {
 
 func TestCodexRolloutReadsCompressedCopy(t *testing.T) {
 	recorded := filepath.Join(t.TempDir(), "sessions", "2026", "06", "25", "rollout-x.jsonl")
-	writeZstd(t, recorded+".zst", oneTurnRollout)
+	writeCompressedRollout(t, recorded+".zst")
 
 	messages, _, err := readWhole(core.AgentCodex, recorded)
 	assertOneTurn(t, messages, err)
@@ -59,7 +59,7 @@ func TestCodexRolloutReadsCompressedCopy(t *testing.T) {
 func TestCodexRolloutReadsArchivedCopy(t *testing.T) {
 	home := t.TempDir()
 	recorded := filepath.Join(home, "sessions", "2026", "06", "25", "rollout-x.jsonl")
-	writeZstd(t, filepath.Join(home, "archived_sessions", "rollout-x.jsonl.zst"), oneTurnRollout)
+	writeCompressedRollout(t, filepath.Join(home, "archived_sessions", "rollout-x.jsonl.zst"))
 
 	messages, _, err := readWhole(core.AgentCodex, recorded)
 	assertOneTurn(t, messages, err)
@@ -88,7 +88,7 @@ func TestCorruptCompressedRolloutIsAnError(t *testing.T) {
 
 func TestClaudeTranscriptHasNoCodexFallbacks(t *testing.T) {
 	recorded := filepath.Join(t.TempDir(), "transcript.jsonl")
-	writeZstd(t, recorded+".zst", oneTurnRollout)
+	writeCompressedRollout(t, recorded+".zst")
 
 	_, _, err := readWhole(core.AgentClaude, recorded)
 	if !errors.Is(err, os.ErrNotExist) {

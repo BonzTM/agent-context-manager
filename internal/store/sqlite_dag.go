@@ -262,7 +262,7 @@ func (s *SQLite) GetSummary(ctx context.Context, id string) (core.Summary, error
 func (s *SQLite) SummaryMessages(ctx context.Context, summaryID string) ([]core.Message, error) {
 	rows, err := s.db.QueryContext(ctx,
 		//nolint:gosec // G202: concatenates only the fixed column list through the alias helper; every value is parameterized.
-		"SELECT "+prefixedMessageColumns("m")+" FROM summary_messages sm JOIN messages m ON m.id = sm.message_id WHERE sm.summary_id = ? ORDER BY m.seq ASC",
+		"SELECT "+prefixedMessageColumns()+" FROM summary_messages sm JOIN messages m ON m.id = sm.message_id WHERE sm.summary_id = ? ORDER BY m.seq ASC",
 		summaryID)
 	if err != nil {
 		return nil, fmt.Errorf("store: summary messages: %w", err)
@@ -438,8 +438,8 @@ func scanSummary(sc rowScanner) (core.Summary, error) {
 
 // prefixedMessageColumns / prefixedSummaryColumns render the column lists with a
 // table alias so they can be selected from a JOIN.
-func prefixedMessageColumns(alias string) string {
-	return aliasColumns(alias, messageColumns)
+func prefixedMessageColumns() string {
+	return aliasColumns("m", messageColumns)
 }
 
 func prefixedSummaryColumns(alias string) string {

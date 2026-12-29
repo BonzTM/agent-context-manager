@@ -115,8 +115,9 @@ func (h *hostSession) messages() []core.Message {
 // are named by external ID.
 func (h *hostSession) assertOrder(want ...string) {
 	h.t.Helper()
-	var got []string
-	for _, m := range h.messages() {
+	messages := h.messages()
+	got := make([]string, 0, len(messages))
+	for _, m := range messages {
 		text := m.Content
 		if m.Role == core.RoleTool {
 			text = m.ExternalID
@@ -132,8 +133,9 @@ func (h *hostSession) claudeText(uuid, text string) string {
 	return fmt.Sprintf(`{"type":"assistant","uuid":%q,"timestamp":%q,"message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`, uuid, h.stamp(), text)
 }
 
-func (h *hostSession) claudePrompt(promptID, text, extra string) string {
-	return fmt.Sprintf(`{"type":"user","uuid":"u-%s","promptId":%q,"timestamp":%q,%s"message":{"role":"user","content":%q}}`, promptID, promptID, h.stamp(), extra, text)
+// claudePrompt is a transcript entry for prompt p1.
+func (h *hostSession) claudePrompt(text, extra string) string {
+	return fmt.Sprintf(`{"type":"user","uuid":"u1","promptId":"p1","timestamp":%q,%s"message":{"role":"user","content":%q}}`, h.stamp(), extra, text)
 }
 
 func (h *hostSession) codexText(id, phase, text string) string {
@@ -152,7 +154,7 @@ func with(fields map[string]any, key string, value any) map[string]any {
 func TestClaudeTurnIsStoredInOrder(t *testing.T) {
 	h := newHostSession(t, core.AgentClaude)
 	h.hook("UserPromptSubmit", map[string]any{"prompt_id": "p1", "prompt": "fix the build"})
-	h.write(h.claudePrompt("p1", "fix the build", `"origin":{"kind":"human"},`), h.claudeText("a1", "looking at the log"))
+	h.write(h.claudePrompt("fix the build", `"origin":{"kind":"human"},`), h.claudeText("a1", "looking at the log"))
 	h.hook("PostToolUse", with(tool("t1"), "prompt_id", "p1"))
 	h.hook("PostToolUse", with(tool("t2"), "prompt_id", "p1"))
 	h.write(h.claudeText("a2", "patching now"))
@@ -185,7 +187,7 @@ func TestClaudeLateTranscriptTextMovesIntoPlace(t *testing.T) {
 	h.assertOrder("user first", "tool t1", "assistant final answer")
 
 	h.hook("UserPromptSubmit", map[string]any{"prompt_id": "p2", "prompt": "second"})
-	h.write(h.claudePrompt("p1", "first", ""), late, final)
+	h.write(h.claudePrompt("first", ""), late, final)
 	h.hook("PostToolUse", with(tool("t2"), "prompt_id", "p2"))
 	h.assertOrder("user first", "assistant before the tool", "tool t1", "assistant final answer", "user second", "tool t2")
 
@@ -204,14 +206,15 @@ func TestClaudePromptsThatShareAPromptIDAreAllKept(t *testing.T) {
 	h.hook("UserPromptSubmit", map[string]any{"prompt_id": "p1", "prompt": "from a peer"})
 	h.hook("UserPromptSubmit", map[string]any{"prompt_id": "p1", "prompt": report}) // redelivery
 	h.write(
-		h.claudePrompt("p1", "start", `"promptSource":"typed",`),
-		h.claudePrompt("p1", "from a peer", `"isMeta":true,"origin":{"kind":"peer"},`),
+		h.claudePrompt("start", `"promptSource":"typed",`),
+		h.claudePrompt("from a peer", `"isMeta":true,"origin":{"kind":"peer"},`),
 	)
 	h.hook("Stop", map[string]any{"prompt_id": "p1"})
 
 	h.assertOrder("user start", "user "+report, "user from a peer")
-	var origins []core.Origin
-	for _, m := range h.messages() {
+	messages := h.messages()
+	origins := make([]core.Origin, 0, len(messages))
+	for _, m := range messages {
 		origins = append(origins, m.Origin)
 	}
 	want := []core.Origin{core.OriginHuman, core.OriginAutomation, core.OriginAutomation}
@@ -237,7 +240,7 @@ func TestClaudePromptStoredBeforePromptIDsStillDedupes(t *testing.T) {
 func TestClaudeRepeatedTextIsKept(t *testing.T) {
 	h := newHostSession(t, core.AgentClaude)
 	h.hook("UserPromptSubmit", map[string]any{"prompt_id": "p1", "prompt": "go"})
-	h.write(h.claudePrompt("p1", "go", ""), h.claudeText("a1", "Done."))
+	h.write(h.claudePrompt("go", ""), h.claudeText("a1", "Done."))
 	h.hook("PostToolUse", with(tool("t1"), "prompt_id", "p1"))
 	h.hook("Stop", map[string]any{"prompt_id": "p1", "last_assistant_message": "Finished."})
 	h.hook("UserPromptSubmit", map[string]any{"prompt_id": "p2", "prompt": "again"})
@@ -377,7 +380,7 @@ func TestBackfillPlacesRowsByEventTime(t *testing.T) {
 	first := h.stamp()
 	lost := h.claudeText("a1", "lost text")
 	second := h.stamp()
-	h.write(h.claudePrompt("p1", "one", ""), lost)
+	h.write(h.claudePrompt("one", ""), lost)
 	raw := h.payload(map[string]any{"prompt": "one"})
 	runACM(t, h.db, fmt.Sprintf(`{"agent":"claude-code","session_id":"s1","messages":[
 		{"role":"user","content":"one","external_id":"p1:input:0","event_at":%q,"raw":%q},

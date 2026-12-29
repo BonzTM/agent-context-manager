@@ -86,7 +86,7 @@ func TestLateRowNeverMovesSummarizedRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sq.ReplaceContextItems(ctx, conv.ID, []core.ContextItem{
+	if err = sq.ReplaceContextItems(ctx, conv.ID, []core.ContextItem{
 		{Type: core.ContextSummary, RefID: summary.ID},
 		{Type: core.ContextMessage, RefID: out[2].Message.ID},
 		{Type: core.ContextMessage, RefID: out[3].Message.ID},
@@ -169,26 +169,26 @@ func TestMigrationKeepsOldRowsReadable(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	migrateTo(t, db, 6)
 	id := core.DeriveConversationID(core.AgentClaude, "s")
-	statements := []string{
-		fmt.Sprintf(`INSERT INTO conversations (id, agent, session_id, created_at, updated_at) VALUES ('%s','claude-code','s','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, id),
-	}
-	for i, content := range []string{"typed", "<task-notification>x", "see <task-notification>"} {
+	contents := []string{"typed", "<task-notification>x", "see <task-notification>"}
+	statements := make([]string, 0, len(contents)+1)
+	statements = append(statements, fmt.Sprintf(`INSERT INTO conversations (id, agent, session_id, created_at, updated_at) VALUES ('%s','claude-code','s','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, id))
+	for i, content := range contents {
 		statements = append(statements, fmt.Sprintf(`INSERT INTO messages (id, conversation_id, seq, role, content, identity_hash, created_at)
 VALUES ('m%d','%s',%d,'user','%s','h%d','2026-01-01T00:00:00Z')`, i, id, i+1, content, i))
 	}
 	for _, statement := range statements {
-		if _, err := db.SQL().ExecContext(ctx, statement); err != nil {
+		if _, err = db.SQL().ExecContext(ctx, statement); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.MigrateUp(ctx); err != nil {
+	if err = db.MigrateUp(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	messages, err := NewSQLite(db, core.SystemClock{}).ListMessages(ctx, id, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var origins []core.Origin
+	origins := make([]core.Origin, 0, len(messages))
 	for _, m := range messages {
 		origins = append(origins, m.Origin)
 		if !m.EventAt.IsZero() || !m.OccurredAt().Equal(m.CreatedAt) {
