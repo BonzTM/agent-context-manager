@@ -226,7 +226,7 @@ func configuredWorktree(commonDir string) string {
 		if !ok {
 			continue
 		}
-		if value := coreWorktree(content); value != "" {
+		if value := gitConfigValue(content, "core", "worktree"); value != "" {
 			if path, valid := resolveGitPath(value, commonDir); valid {
 				return path
 			}
@@ -235,7 +235,9 @@ func configuredWorktree(commonDir string) string {
 	return ""
 }
 
-func coreWorktree(content string) string {
+// gitConfigValue returns the first value of key in section. The section name is
+// lower case and includes a subsection as git writes it.
+func gitConfigValue(content, wantSection, wantKey string) string {
 	section := ""
 	for line := range strings.Lines(content) {
 		line = strings.TrimSpace(line)
@@ -244,7 +246,7 @@ func coreWorktree(content string) string {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		if !ok || section != "core" || !strings.EqualFold(strings.TrimSpace(key), "worktree") {
+		if !ok || section != wantSection || !strings.EqualFold(strings.TrimSpace(key), wantKey) {
 			continue
 		}
 		value = strings.TrimSpace(value)

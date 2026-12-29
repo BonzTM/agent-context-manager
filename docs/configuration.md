@@ -88,8 +88,27 @@ acm --db sub/.acm/acm.db rehome --apply         # import a subdirectory's databa
 
 - **Assignment.** A conversation goes to the project in which most of its
   messages were recorded, according to the directory in the stored host events.
-  A directory that no longer exists counts as a vote to stay. OpenCode events
+  A directory without a known project counts as a vote to stay. OpenCode events
   carry no directory, so those conversations stay in a pooled database.
+- **Deleted directories.** `acm` infers the project of a directory that is gone,
+  such as a deleted worktree. It does so only when all evidence names one
+  existing repository. Two candidates, or a rollout remote that differs from the
+  candidate's `origin`, leave the directory unresolved.
+
+  | `why` in the output | Evidence |
+  |------|---------|
+  | `recorded` | The directory still exists |
+  | `map` | A `--map` rule |
+  | `below-repository` | The path is below a repository that still exists |
+  | `worktree-layout` | The path names the repository: `.t3/worktrees/<repo>/<id>`, `.codex/worktrees/<id>/<repo>`, `<repo>/.claude/worktrees/<id>` or `<repo>/.worktrees/<branch>` |
+  | `codex-remote` | The Codex rollout still exists, and its remote matches one repository |
+  | `worktree-database` | The database is in a linked worktree of this project |
+
+- **Maps.** The preview prints an `unresolved` line for each directory that keeps
+  conversations in place. Assign them with
+  `--map <old-path-prefix>=<project-root>`. You can repeat the flag. The longest
+  prefix wins, a map takes precedence over inference, and a directory that still
+  belongs to a project ignores it.
 - **Worktrees.** A conversation without a directory in a linked worktree's
   database belongs to the project of that worktree.
 - **Verification.** `acm` commits the copy to disk, compares every row and the

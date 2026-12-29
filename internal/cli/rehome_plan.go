@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/bonztm/agent-context-manager/internal/config"
 	"github.com/bonztm/agent-context-manager/internal/store"
@@ -25,48 +27,49 @@ type rehomeMove struct {
 	ids      []string
 	messages int64
 	bytes    int64
+	why      map[string]int // conversations by evidence
 }
 
-// projectResolver maps recorded directories to projects and remembers answers,
-// because a pooled database repeats a few directories many times.
-type projectResolver struct {
-	roots map[string]string
+// unresolvedDir is a recorded directory that keeps conversations in place.
+type unresolvedDir struct {
+	origin        string
+	dir           string
+	conversations int
 }
 
-func newProjectResolver() *projectResolver {
-	return &projectResolver{roots: make(map[string]string)}
+// rehomePlan is everything the dry run shows.
+type rehomePlan struct {
+	moves      []rehomeMove
+	unresolved []unresolvedDir
+	// unusedMaps are --map rules that matched no recorded directory.
+	unusedMaps []projectMapping
 }
 
-// root returns the project root of dir, or "" when dir proves no project: it is
-// gone, or it is outside git and has no acm state.
-func (r *projectResolver) root(dir string) string {
-	if root, ok := r.roots[dir]; ok {
-		return root
-	}
-	root := ""
-	if filepath.IsAbs(dir) && isExistingDir(dir) {
-		project, err := config.ResolveProject(dir)
-		if err == nil && (project.CommonDir != "" || isExistingDir(filepath.Join(project.Root, config.DirName))) {
-			root = project.Root
-		}
-	}
-	r.roots[dir] = root
-	return root
-}
+// Reasons for conversations that no directory assigns.
+const (
+	whyNoDirectory      = "no-directory"
+	whyUnresolved       = "unresolved"
+	whyThisProject      = "this-project"
+	whyWorktreeDatabase = "worktree-database"
+)
 
 // assignProject picks the project that most messages of a conversation were
-// recorded in. The earliest one wins a tie. Directories that prove no project
-// vote for staying, so a short visit elsewhere never moves a conversation whose
-// own directory is gone.
-func assignProject(dirs []store.WorkDirCount, resolve func(string) string) string {
+// recorded in, and names the evidence. The earliest project wins a tie.
+// Directories without a project vote for staying, so a short visit elsewhere
+// never moves a conversation whose own directory is unknown.
+func assignProject(dirs []store.WorkDirCount, resolve func(string) projectMatch) projectMatch {
 	votes := make(map[string]int64, len(dirs))
+	reasons := make(map[string][]string, len(dirs))
 	order := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
-		root := resolve(dir.Dir)
-		if _, seen := votes[root]; !seen {
-			order = append(order, root)
+		match := resolve(dir.Dir)
+		if _, seen := votes[match.root]; !seen {
+			order = append(order, match.root)
 		}
-		votes[root] += dir.Messages
+		votes[match.root] += dir.Messages
+		if match.why != "" && !slices.Contains(reasons[match.root], match.why) {
+			reasons[match.root] = append(reasons[match.root], match.why)
+		}
 	}
 	winner := ""
 	for index, root := range order {
@@ -74,7 +77,8 @@ func assignProject(dirs []store.WorkDirCount, resolve func(string) string) strin
 			winner = root
 		}
 	}
-	return winner
+	slices.Sort(reasons[winner])
+	return projectMatch{root: winner, why: strings.Join(reasons[winner], "+")}
 }
 
 // rehomeOrigins lists the current database, the file an older release opened
@@ -99,21 +103,28 @@ func rehomeOrigins(cfg config.Config) ([]rehomeOrigin, error) {
 	}), nil
 }
 
-func planRehome(ctx context.Context, cfg config.Config) ([]rehomeMove, error) {
+func planRehome(ctx context.Context, cfg config.Config, mappings []projectMapping) (rehomePlan, error) {
 	origins, err := rehomeOrigins(cfg)
 	if err != nil {
-		return nil, err
+		return rehomePlan{}, err
 	}
-	resolver := newProjectResolver()
-	var moves []rehomeMove
-	for _, origin := range origins {
-		conversations, err := readRehomeConversations(ctx, origin.path)
-		if err != nil {
-			return nil, err
+	contents := make([][]store.RehomeConversation, len(origins))
+	var dirs []store.WorkDirCount
+	for index, origin := range origins {
+		if contents[index], err = readRehomeConversations(ctx, origin.path); err != nil {
+			return rehomePlan{}, err
 		}
-		moves = append(moves, planOrigin(origin, conversations, resolver)...)
+		for _, conversation := range contents[index] {
+			dirs = append(dirs, conversation.WorkDirs...)
+		}
 	}
-	return moves, nil
+	resolver := newProjectResolver(cfg.ProjectRoot, dirs, mappings)
+	var plan rehomePlan
+	for index, origin := range origins {
+		plan.addOrigin(origin, contents[index], resolver)
+	}
+	plan.unusedMaps = resolver.unusedMaps()
+	return plan, nil
 }
 
 func readRehomeConversations(ctx context.Context, path string) ([]store.RehomeConversation, error) {
@@ -125,33 +136,51 @@ func readRehomeConversations(ctx context.Context, path string) ([]store.RehomeCo
 	return store.ListRehomeConversations(ctx, db)
 }
 
-func planOrigin(origin rehomeOrigin, conversations []store.RehomeConversation, resolver *projectResolver) []rehomeMove {
+func (plan *rehomePlan) addOrigin(origin rehomeOrigin, conversations []store.RehomeConversation, resolver *projectResolver) {
 	groups := make(map[string]*rehomeMove)
-	var order []string
+	blocked := make(map[string]int)
 	for _, conversation := range conversations {
-		root := assignProject(conversation.WorkDirs, resolver.root)
-		if root == "" {
-			root = origin.fallback
+		match := assignConversation(origin, conversation, resolver)
+		if match.why == whyUnresolved {
+			for _, dir := range conversation.WorkDirs {
+				if resolver.resolve(dir.Dir).root == "" {
+					blocked[dir.Dir]++
+				}
+			}
 		}
-		if root != "" && sameFile(config.Project{Root: root}.DBPath(), origin.path) {
-			root = ""
-		}
-		move := groups[root]
+		move := groups[match.root]
 		if move == nil {
-			move = &rehomeMove{origin: origin.path, root: root}
-			groups[root] = move
-			order = append(order, root)
+			move = &rehomeMove{origin: origin.path, root: match.root, why: make(map[string]int)}
+			groups[match.root] = move
 		}
 		move.ids = append(move.ids, conversation.ID)
 		move.messages += conversation.Messages
 		move.bytes += conversation.Bytes
+		move.why[match.why]++
 	}
-	slices.Sort(order)
-	moves := make([]rehomeMove, 0, len(order))
-	for _, root := range order {
-		moves = append(moves, *groups[root])
+	for _, root := range slices.Sorted(maps.Keys(groups)) {
+		plan.moves = append(plan.moves, *groups[root])
 	}
-	return moves
+	for _, dir := range slices.Sorted(maps.Keys(blocked)) {
+		plan.unresolved = append(plan.unresolved, unresolvedDir{origin: origin.path, dir: dir, conversations: blocked[dir]})
+	}
+}
+
+// assignConversation decides one conversation. An empty root means it stays.
+func assignConversation(origin rehomeOrigin, conversation store.RehomeConversation, resolver *projectResolver) projectMatch {
+	match := assignProject(conversation.WorkDirs, resolver.resolve)
+	switch {
+	case match.root == "" && origin.fallback != "":
+		match = projectMatch{root: origin.fallback, why: whyWorktreeDatabase}
+	case match.root == "" && len(conversation.WorkDirs) == 0:
+		return projectMatch{why: whyNoDirectory}
+	case match.root == "":
+		return projectMatch{why: whyUnresolved}
+	}
+	if sameFile(config.Project{Root: match.root}.DBPath(), origin.path) {
+		return projectMatch{why: whyThisProject}
+	}
+	return match
 }
 
 func sameFile(left, right string) bool {

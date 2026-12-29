@@ -12,6 +12,8 @@ import (
 type WorkDirCount struct {
 	Dir      string
 	Messages int64
+	// Rollout is a Codex transcript path recorded with this directory, or "".
+	Rollout string
 }
 
 // RehomeConversation describes a conversation without any of its text.
@@ -96,8 +98,10 @@ GROUP BY c.id ORDER BY c.created_at, c.id`)
 
 func addWorkDirs(ctx context.Context, db *DB, index map[string]*RehomeConversation) error {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT conversation_id, dir, COUNT(*) FROM (
-  SELECT m.conversation_id, m.seq, `+recordedWorkDir+` AS dir FROM messages m WHERE m.raw <> '')
+SELECT conversation_id, dir, COUNT(*), COALESCE(MAX(rollout), '') FROM (
+  SELECT m.conversation_id, m.seq, `+recordedWorkDir+` AS dir,
+    CASE WHEN c.agent = 'codex' AND json_valid(m.raw) THEN json_extract(m.raw, '$.transcript_path') END AS rollout
+  FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.raw <> '')
 WHERE dir IS NOT NULL GROUP BY conversation_id, dir ORDER BY conversation_id, MIN(seq)`)
 	if err != nil {
 		return fmt.Errorf("store: list session directories: %w", err)
@@ -106,7 +110,7 @@ WHERE dir IS NOT NULL GROUP BY conversation_id, dir ORDER BY conversation_id, MI
 	for rows.Next() {
 		var id string
 		var dir WorkDirCount
-		if err := rows.Scan(&id, &dir.Dir, &dir.Messages); err != nil {
+		if err := rows.Scan(&id, &dir.Dir, &dir.Messages, &dir.Rollout); err != nil {
 			return fmt.Errorf("store: scan session directory: %w", err)
 		}
 		if conversation := index[id]; conversation != nil {

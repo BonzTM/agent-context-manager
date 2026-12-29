@@ -400,7 +400,7 @@ func TestListRehomeConversationsReadsRecordedDirectories(t *testing.T) {
 	fixture := newRehomeFixture(t)
 	id, silent := fixture.conversation(t, "s"), fixture.conversation(t, "silent")
 	for index, raw := range []string{
-		`{"cwd":"/b"}`, `{"cwd":"/a","workspacePaths":["/w"]}`, `{"cwd":"/b","n":2}`, `{"cwd":""}`, `not json`, ``,
+		`{"cwd":"/b","transcript_path":"/t"}`, `{"cwd":"/a","workspacePaths":["/w"]}`, `{"cwd":"/b","n":2}`, `{"cwd":""}`, `not json`, ``,
 	} {
 		if _, _, err := fixture.AppendMessage(t.Context(), core.MessageInput{ConversationID: id, Role: core.RoleUser, Content: "x", ExternalID: strconv.Itoa(index), Raw: raw}); err != nil {
 			t.Fatal(err)
