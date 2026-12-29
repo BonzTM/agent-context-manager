@@ -175,8 +175,7 @@ Antigravity-specific details handled automatically by `acm hook --agent antigrav
 - **Workspace DB resolution.** Antigravity runs global hooks with
   `~/.gemini/config/` as process CWD rather than the workspace directory. `acm`
   resolves the project `.acm/` store from the hook payload's `workspacePaths[0]`
-  (falling back to `cwd`) unless `--db`, `ACM_DB`, or `CLAUDE_PROJECT_DIR` is
-  set.
+  (falling back to `cwd`) unless `--db` or `ACM_DB` is set.
 - **Per-turn debounce.** Antigravity has no `UserPromptSubmit` event;
   `PreInvocation` fires before every model call within a turn. `acm` gates user
   prompt capture and recall injection on `invocationNum == 0` and immediately

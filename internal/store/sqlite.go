@@ -19,8 +19,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	// modernc.org/sqlite registers the pure-Go "sqlite" driver, so acm builds
@@ -93,30 +96,6 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	return &DB{sql: sqldb, path: path}, nil
 }
 
-func secureDatabaseFile(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return fmt.Errorf("store: create database file: %w", err)
-	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("store: secure database file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("store: close database file: %w", err)
-	}
-	return nil
-}
-
-func secureSQLiteFiles(path string) error {
-	for _, candidate := range []string{path, path + "-wal", path + "-shm"} {
-		if err := os.Chmod(candidate, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("store: secure %s: %w", candidate, err)
-		}
-	}
-	return nil
-}
-
 // ensureSelfIgnore writes a `*`-only .gitignore into a freshly ensured .acm
 // state directory so per-project databases never end up committed. Directories
 // with any other name (an explicit --db elsewhere) are left alone, and an
@@ -152,7 +131,24 @@ func dsnFor(path string) string {
 		// connection for the lifetime of the handle.
 		return "file::memory:?cache=shared&" + pragmas
 	}
-	return "file:" + path + "?" + pragmas
+	return fileURI(path, runtime.GOOS == "windows") + "?" + pragmas
+}
+
+// fileURI converts a filename to a SQLite URI filename. SQLite ends the name at
+// "?" or "#" and decodes %HH, so an unescaped path can name another file. See
+// https://www.sqlite.org/uri.html section 3.1 for the Windows drive rule.
+func fileURI(path string, windows bool) string {
+	if windows {
+		path = strings.ReplaceAll(path, `\`, "/")
+		if len(path) >= 3 && path[1] == ':' && path[2] == '/' {
+			path = "/" + path
+		}
+	}
+	prefix := "file:"
+	if strings.HasPrefix(path, "/") {
+		prefix = "file://"
+	}
+	return prefix + (&url.URL{Path: path}).EscapedPath()
 }
 
 // SQL returns the underlying pool for query execution by sibling files.

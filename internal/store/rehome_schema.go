@@ -1,0 +1,147 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// rehomeTable says how the rows of one table belong to a conversation.
+type rehomeTable struct {
+	where string   // one placeholder for the conversation ID; %s is the schema
+	keys  []string // primary key
+	// exempt lists columns that legitimately differ after relocation.
+	exempt []string
+}
+
+func (t rehomeTable) owner(schema string) string { return strings.ReplaceAll(t.where, "%s", schema) }
+
+const ownedBySummary = " IN (SELECT id FROM %s.summaries WHERE conversation_id = ?)"
+
+// rehomeTables covers every table that holds conversation data. A migration
+// that adds such a table must add it here, or acm rehome refuses to run.
+var rehomeTables = map[string]rehomeTable{
+	"conversations":      {where: "id = ?", keys: []string{"id"}},
+	"messages":           {where: "conversation_id = ?", keys: []string{"id"}},
+	"summaries":          {where: "conversation_id = ?", keys: []string{"id"}},
+	"summary_messages":   {where: "summary_id" + ownedBySummary, keys: []string{"summary_id", "message_id"}},
+	"summary_parents":    {where: "parent_id" + ownedBySummary, keys: []string{"parent_id", "child_id"}},
+	"conversation_pins":  {where: "conversation_id = ?", keys: []string{"conversation_id"}},
+	"summary_expansions": {where: "summary_id" + ownedBySummary, keys: []string{"summary_id"}},
+	"large_files":        {where: "conversation_id = ?", keys: []string{"id"}, exempt: []string{"storage_uri"}},
+	"context_items":      {where: "conversation_id = ?", keys: []string{"conversation_id", "ordinal"}},
+}
+
+// rehomeSearchTables are rebuilt from their base table, so their columns are
+// fixed here and a changed layout is refused.
+var rehomeSearchTables = map[string]string{
+	"messages_fts":  "content,message_id,conversation_id,role",
+	"summaries_fts": "content,summary_id,conversation_id,depth",
+}
+
+// rehomeLocalTables describe a database rather than its conversations.
+var rehomeLocalTables = []string{"meta", "goose_db_version"}
+
+type rowQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// loadRehomeColumns reads the column list of every relocated table from the
+// schema. It fails when either database has a table without a relocation rule,
+// or when the two disagree on columns, because a silent skip would lose data.
+func loadRehomeColumns(ctx context.Context, db rowQuerier) (map[string]string, error) {
+	for _, schema := range []string{rehomeSource, rehomeTarget} {
+		if err := checkRehomeTables(ctx, db, schema); err != nil {
+			return nil, err
+		}
+	}
+	columns := make(map[string]string, len(rehomeTables))
+	for table := range rehomeTables {
+		list, err := matchingColumns(ctx, db, table)
+		if err != nil {
+			return nil, err
+		}
+		columns[table] = strings.Join(list, ",")
+	}
+	for table, want := range rehomeSearchTables {
+		list, err := matchingColumns(ctx, db, table)
+		if err != nil {
+			return nil, err
+		}
+		if got := strings.Join(list, ","); got != want {
+			return nil, fmt.Errorf("store: relocation does not know the columns of %s: %s", table, got)
+		}
+	}
+	return columns, nil
+}
+
+func matchingColumns(ctx context.Context, db rowQuerier, table string) ([]string, error) {
+	source, err := storedColumns(ctx, db, rehomeSource, table)
+	if err != nil {
+		return nil, err
+	}
+	target, err := storedColumns(ctx, db, rehomeTarget, table)
+	if err != nil {
+		return nil, err
+	}
+	left, right := slices.Sorted(slices.Values(source)), slices.Sorted(slices.Values(target))
+	if len(source) == 0 || !slices.Equal(left, right) {
+		return nil, fmt.Errorf("store: %s has different columns in the two databases (%v, %v)", table, left, right)
+	}
+	return source, nil
+}
+
+// storedColumns lists the columns that an INSERT can set. Hidden and generated
+// columns are derived by SQLite.
+func storedColumns(ctx context.Context, db rowQuerier, schema, table string) ([]string, error) {
+	return queryStrings(ctx, db, "SELECT name FROM pragma_table_xinfo(?, ?) WHERE hidden = 0 ORDER BY cid", table, schema)
+}
+
+func checkRehomeTables(ctx context.Context, db rowQuerier, schema string) error {
+	tables, err := queryStrings(ctx, db, "SELECT name FROM "+schema+".sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		_, owned := rehomeTables[table]
+		if !owned && !isSearchTable(table) && !slices.Contains(rehomeLocalTables, table) {
+			return fmt.Errorf("store: relocation has no rule for table %s; update acm", table)
+		}
+	}
+	return nil
+}
+
+// isSearchTable matches the FTS5 tables and their shadow tables.
+func isSearchTable(table string) bool {
+	for name := range rehomeSearchTables {
+		if table == name {
+			return true
+		}
+		if suffix, ok := strings.CutPrefix(table, name+"_"); ok && slices.Contains([]string{"data", "idx", "content", "docsize", "config"}, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func queryStrings(ctx context.Context, db rowQuerier, query string, args ...any) ([]string, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: read relocation list: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var values []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, fmt.Errorf("store: scan relocation list: %w", err)
+		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate relocation list: %w", err)
+	}
+	return values, nil
+}
