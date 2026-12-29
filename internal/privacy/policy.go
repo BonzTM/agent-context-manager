@@ -4,26 +4,17 @@ package privacy
 
 import (
 	"encoding/json"
-	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
 const (
-	maxJSONNodes            = 10_000
-	maxRedactionsPerMessage = 10_000
-	acmArchivePrefix        = "[Archived by acm:"
-	acmRecallPrefix         = "<acm-recall>"
+	maxJSONNodes     = 10_000
+	acmArchivePrefix = "[Archived by acm:"
+	acmRecallPrefix  = "<acm-recall>"
 )
-
-type redactionPattern struct {
-	class          string
-	expression     *regexp.Regexp
-	preservePrefix bool
-}
 
 // Policy is an immutable, validated capture policy.
 type Policy struct {
@@ -34,8 +25,7 @@ type Policy struct {
 	pathGlobs             []string
 	excludedClass         map[string]bool
 	allowedValues         []string
-	redactions            []redactionPattern
-	classDetectors        map[string]*regexp.Regexp
+	detectors             *detectorSet
 }
 
 // SessionMode controls recall and persistence for a host session.
@@ -68,6 +58,8 @@ func (policy *Policy) Apply(request core.IngestRequest) (core.IngestRequest, cor
 		return request, core.PolicyDecision{SessionExcluded: true, MessagesExcluded: len(request.Messages)}, nil
 	}
 	filtered := request
+	filtered.Title, _ = policy.RedactText(request.Title)
+	filtered.SessionID, _ = policy.RedactIdentifier(request.SessionID)
 	filtered.Messages = make([]core.IngestMessage, 0, len(request.Messages))
 	var decision core.PolicyDecision
 	for _, message := range request.Messages {
@@ -75,10 +67,7 @@ func (policy *Policy) Apply(request core.IngestRequest) (core.IngestRequest, cor
 			decision.MessagesExcluded++
 			continue
 		}
-		redacted, changed, err := policy.redactMessage(message)
-		if err != nil {
-			return request, decision, err
-		}
+		redacted, changed := policy.redactMessage(message)
 		if changed {
 			decision.MessagesRedacted++
 		}
@@ -91,9 +80,14 @@ func (policy *Policy) excludeMessage(message core.IngestMessage) bool {
 	if syntheticContext(message.Content) || matchesAny(policy.toolGlobs, message.ToolName) || policy.rawContainsExcludedPath(message.Raw) {
 		return true
 	}
-	content := message.Content + "\n" + message.Raw
 	for class := range policy.excludedClass {
-		if detector := policy.classDetectors[class]; detector != nil && detector.MatchString(content) {
+		if class == classPersonal {
+			if policy.detectors.personal.MatchString(message.Content) || policy.detectors.personal.MatchString(message.Raw) {
+				return true
+			}
+			continue
+		}
+		if policy.containsClass(class, message.Content) || policy.containsClass(class, message.Raw) {
 			return true
 		}
 	}
@@ -105,84 +99,13 @@ func syntheticContext(content string) bool {
 	return strings.HasPrefix(trimmed, acmArchivePrefix) || strings.HasPrefix(trimmed, acmRecallPrefix)
 }
 
-func (policy *Policy) redactMessage(message core.IngestMessage) (core.IngestMessage, bool, error) {
-	if !policy.redact {
-		return message, false, nil
-	}
-	content, err := policy.redactText(message.Content)
-	if err != nil {
-		return message, false, err
-	}
-	raw, err := policy.redactText(message.Raw)
-	if err != nil {
-		return message, false, err
-	}
-	changed := content != message.Content || raw != message.Raw
-	message.Content, message.Raw = content, raw
-	return message, changed, nil
-}
-
-func (policy *Policy) redactText(value string) (string, error) {
-	result := value
-	for _, pattern := range policy.redactions {
-		var err error
-		result, err = policy.redactPattern(result, pattern)
-		if err != nil {
-			return "", err
-		}
-	}
-	return result, nil
-}
-
-func (policy *Policy) redactPattern(value string, pattern redactionPattern) (string, error) {
-	matches := pattern.expression.FindAllStringIndex(value, maxRedactionsPerMessage+1)
-	if len(matches) > maxRedactionsPerMessage {
-		return "", fmt.Errorf("privacy: %s redactions exceed per-message limit", pattern.class)
-	}
-	var output strings.Builder
-	previous := 0
-	for _, indexes := range matches {
-		match := value[indexes[0]:indexes[1]]
-		output.WriteString(value[previous:indexes[0]])
-		output.WriteString(policy.redactedMatch(match, pattern))
-		previous = indexes[1]
-	}
-	output.WriteString(value[previous:])
-	return output.String(), nil
-}
-
-func (policy *Policy) redactedMatch(match string, pattern redactionPattern) string {
-	if policy.allowed(match) {
-		return match
-	}
-	marker := "[REDACTED:" + pattern.class + "]"
-	if pattern.preservePrefix {
-		return assignmentPrefix(match) + marker
-	}
-	return marker
-}
-
-func (policy *Policy) allowed(match string) bool {
-	for _, value := range policy.allowedValues {
-		if strings.Contains(match, value) {
-			return true
-		}
-	}
-	return false
-}
-
-func assignmentPrefix(match string) string {
-	index := strings.LastIndexAny(match, ":=")
-	if index < 0 {
-		return ""
-	}
-	rest := match[index+1:]
-	space := len(rest) - len(strings.TrimLeft(rest, " \t"))
-	prefix := match[:index+1] + rest[:space]
-	if space < len(rest) && (rest[space] == '\'' || rest[space] == '"') {
-		prefix += rest[space : space+1]
-	}
-	return prefix
+func (policy *Policy) redactMessage(message core.IngestMessage) (core.IngestMessage, bool) {
+	redacted := message
+	redacted.Content, _ = policy.RedactText(message.Content)
+	redacted.Raw, _ = policy.RedactText(message.Raw)
+	redacted.ToolName, _ = policy.RedactText(message.ToolName)
+	redacted.ExternalID, _ = policy.RedactIdentifier(message.ExternalID)
+	return redacted, redacted != message
 }
 
 func (policy *Policy) rawContainsExcludedPath(raw string) bool {
@@ -226,12 +149,4 @@ func matchesAny(patterns []string, value string) bool {
 		}
 	}
 	return false
-}
-
-func compilePattern(class, expression string, preservePrefix bool) (redactionPattern, error) {
-	compiled, err := regexp.Compile(expression)
-	if err != nil {
-		return redactionPattern{}, fmt.Errorf("privacy: compile %s detector: %w", class, err)
-	}
-	return redactionPattern{class: class, expression: compiled, preservePrefix: preservePrefix}, nil
 }
