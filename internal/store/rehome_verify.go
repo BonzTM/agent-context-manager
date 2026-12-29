@@ -26,7 +26,7 @@ func (r *rehomer) verify(ctx context.Context, tx *sql.Tx, id string) error {
 		if table == "messages" {
 			columns = slices.Concat(rule.keys, messageEvidence)
 		}
-		missing, err := exists(ctx, tx, "SELECT EXISTS (SELECT 1 FROM main."+table+" s WHERE "+rule.owner(rehomeSource)+
+		missing, err := exists(ctx, tx, "SELECT EXISTS (SELECT 1 FROM main."+table+" s WHERE "+rule.where+
 			" AND NOT EXISTS (SELECT 1 FROM target."+table+" t WHERE "+equalColumns(columns)+"))", id)
 		if err != nil {
 			return err
@@ -43,9 +43,9 @@ type offloadedFile struct {
 	hasContent       bool
 }
 
-func listOffloads(ctx context.Context, tx *sql.Tx, schema, id string) ([]offloadedFile, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT f.id, f.storage_uri, m.content FROM "+schema+".large_files f LEFT JOIN "+schema+
-		".messages m ON m.id = f.message_id WHERE f.conversation_id = ?", id)
+func listOffloads(ctx context.Context, tx *sql.Tx, id string) ([]offloadedFile, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.storage_uri, m.content
+FROM main.large_files f LEFT JOIN main.messages m ON m.id = f.message_id WHERE f.conversation_id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("store: list offloaded files: %w", err)
 	}
@@ -70,7 +70,7 @@ func listOffloads(ctx context.Context, tx *sql.Tx, schema, id string) ([]offload
 // files directory and points the target row at it. A file that is gone from
 // disk is rebuilt from its message, which still holds the full content.
 func (r *rehomer) copyFiles(ctx context.Context, tx *sql.Tx, id string) (int, error) {
-	files, err := listOffloads(ctx, tx, rehomeSource, id)
+	files, err := listOffloads(ctx, tx, id)
 	if err != nil {
 		return 0, err
 	}
@@ -127,7 +127,7 @@ func writeAtomically(path string, content io.Reader) (err error) {
 }
 
 func verifyFiles(ctx context.Context, tx *sql.Tx, id string) error {
-	files, err := listOffloads(ctx, tx, rehomeSource, id)
+	files, err := listOffloads(ctx, tx, id)
 	if err != nil {
 		return err
 	}

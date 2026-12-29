@@ -9,17 +9,15 @@ import (
 	"github.com/bonztm/agent-context-manager/internal/privacy"
 )
 
-// loadScope resolves the project of opts and its combined privacy policy.
+// loadScope resolves the project of opts and its combined privacy policy. The
+// configuration is also valid when only the policy fails to load.
 func loadScope(opts config.Options) (config.Config, *privacy.Policy, error) {
 	cfg, err := config.Load(opts)
 	if err != nil {
 		return config.Config{}, nil, err
 	}
 	policy, err := privacy.LoadCombined(cfg.PolicyDirs)
-	if err != nil {
-		return config.Config{}, nil, err
-	}
-	return cfg, policy, nil
+	return cfg, policy, err
 }
 
 // applyHookWorkDir rescopes the command to the directory in the hook payload.

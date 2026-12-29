@@ -73,5 +73,5 @@ func assertOpenedFile(t *testing.T, db *DB, path string) {
 	if foreignKeys != 1 {
 		t.Fatalf("path %q changed connection options", path)
 	}
-	assertFileMode(t, path, 0o600)
+	assertOwnerOnly(t, path)
 }

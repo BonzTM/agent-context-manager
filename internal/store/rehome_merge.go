@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
@@ -71,6 +72,12 @@ WHERE s.conversation_id = ? AND NOT EXISTS (SELECT 1 FROM target.messages t WHER
 	return inserted, true, renumber(ctx, tx, id, interleave(existing, missing))
 }
 
+// orderedMessage is the part of a message that decides its merged position.
+type orderedMessage struct {
+	id      string
+	created time.Time
+}
+
 func listOrdered(ctx context.Context, tx *sql.Tx, query, id string) ([]orderedMessage, error) {
 	rows, err := tx.QueryContext(ctx, query, id)
 	if err != nil {
@@ -81,8 +88,8 @@ func listOrdered(ctx context.Context, tx *sql.Tx, query, id string) ([]orderedMe
 	for rows.Next() {
 		var message orderedMessage
 		var created string
-		if err := rows.Scan(&message.id, &created); err != nil {
-			return nil, fmt.Errorf("store: scan message order: %w", err)
+		if sErr := rows.Scan(&message.id, &created); sErr != nil {
+			return nil, fmt.Errorf("store: scan message order: %w", sErr)
 		}
 		if message.created, err = parseTime(created); err != nil {
 			return nil, err
@@ -145,7 +152,7 @@ func mergeWindow(ctx context.Context, tx *sql.Tx, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := updateSpans(ctx, tx, coverage, sequences); err != nil {
+	if err = updateSpans(ctx, tx, coverage, sequences); err != nil {
 		return err
 	}
 	roots, err := queryStrings(ctx, tx, `SELECT ref_id FROM target.context_items WHERE conversation_id = ?1 AND item_type = ?2

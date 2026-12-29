@@ -106,11 +106,9 @@ Run 'acm <command> --help' for full details on any command.`,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, policy, err := loadScope(a.opts)
-			if err != nil {
-				return err
-			}
+			// Set the logger on failure too: Execute reports the error through it.
 			a.cfg, a.policy, a.logger = cfg, policy, newLogger(cfg)
-			return nil
+			return err
 		},
 	}
 

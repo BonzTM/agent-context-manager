@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 )
 
 // Schema names on the relocation connection. The source is SQLite's main
@@ -106,13 +105,13 @@ func (r *rehomer) run(ctx context.Context, options RehomeOptions) (RehomeResult,
 	}
 	copied := make([]string, 0, len(options.ConversationIDs))
 	for _, id := range options.ConversationIDs {
-		err := r.copyConversation(ctx, id, &result)
-		if errors.Is(err, ErrRehomeConflict) || errors.Is(err, errRehomeUnverified) {
+		cErr := r.copyConversation(ctx, id, &result)
+		if errors.Is(cErr, ErrRehomeConflict) || errors.Is(cErr, errRehomeUnverified) {
 			result.Conflicts++
 			continue
 		}
-		if err != nil {
-			return result, err
+		if cErr != nil {
+			return result, cErr
 		}
 		copied = append(copied, id)
 	}
@@ -126,13 +125,22 @@ func (r *rehomer) run(ctx context.Context, options RehomeOptions) (RehomeResult,
 	if options.KeepSource {
 		return result, nil
 	}
+	return result, r.removeCopied(ctx, copied, &result)
+}
+
+func (r *rehomer) removeCopied(ctx context.Context, copied []string, result *RehomeResult) error {
+	// deleteSourceRows names every table. With enforcement on, each deleted
+	// message would also scan all summary links, which have no message index.
+	if _, err := r.conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("store: prepare source removal: %w", err)
+	}
 	for start := 0; start < len(copied); start += rehomeDeleteBatch {
 		batch := copied[start:min(start+rehomeDeleteBatch, len(copied))]
-		if err := r.removeSource(ctx, batch, &result); err != nil {
-			return result, err
+		if err := r.removeSource(ctx, batch, result); err != nil {
+			return err
 		}
 	}
-	return result, nil
+	return nil
 }
 
 // searchDrift is the number of target rows without a full-text row.
@@ -196,8 +204,8 @@ func (r *rehomer) copyRows(ctx context.Context, tx *sql.Tx, id string) (int64, e
 		return 0, err
 	}
 	for _, table := range []string{"summary_messages", "summary_parents", "conversation_pins", "summary_expansions", "large_files"} {
-		if _, err := r.insertMissing(ctx, tx, table, id); err != nil {
-			return 0, err
+		if _, iErr := r.insertMissing(ctx, tx, table, id); iErr != nil {
+			return 0, iErr
 		}
 	}
 	switch {
@@ -239,9 +247,9 @@ WHERE s.conversation_id = ? AND NOT EXISTS (SELECT 1 FROM target.summaries t WHE
 // insertMissing copies every column of the conversation's rows in table that
 // the target does not have. An existing target row wins.
 func (r *rehomer) insertMissing(ctx context.Context, tx *sql.Tx, table, id string) (int64, error) {
-	columns := r.columns[table]
-	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO target."+table+" ("+columns+") SELECT "+columns+
-		" FROM main."+table+" WHERE "+rehomeTables[table].owner(rehomeSource), id)
+	statement := tableSQL("INSERT OR IGNORE INTO target.{table} ({columns}) SELECT {columns} FROM main.{table} WHERE {where}",
+		table, r.columns[table], rehomeTables[table].where)
+	result, err := tx.ExecContext(ctx, statement, id)
 	if err != nil {
 		return 0, fmt.Errorf("store: copy %s: %w", table, err)
 	}
@@ -301,14 +309,16 @@ func deleteSourceRows(ctx context.Context, tx *sql.Tx, ids []string) ([]string, 
 	if err != nil {
 		return nil, fmt.Errorf("store: encode conversation IDs: %w", err)
 	}
-	// One statement per table: each full-text delete scans the whole index.
-	for _, statement := range []string{
-		"DELETE FROM main.messages_fts WHERE conversation_id IN (SELECT value FROM json_each(?))",
-		"DELETE FROM main.summaries_fts WHERE conversation_id IN (SELECT value FROM json_each(?))",
-		"DELETE FROM main.conversations WHERE id IN (SELECT value FROM json_each(?))",
-	} {
+	// One statement per table for the batch: a full-text delete by conversation
+	// scans the whole table.
+	for _, table := range rehomeDeleteOrder {
+		where := "conversation_id = ?"
+		if rule, ok := rehomeTables[table]; ok {
+			where = rule.where
+		}
+		statement := tableSQL("DELETE FROM main.{table} WHERE {where}", table, "", strings.ReplaceAll(where, " = ?", inBatch))
 		if _, err := tx.ExecContext(ctx, statement, string(encoded)); err != nil {
-			return nil, fmt.Errorf("store: remove relocated conversations: %w", err)
+			return nil, fmt.Errorf("store: remove relocated %s: %w", table, err)
 		}
 	}
 	return paths, nil
@@ -354,10 +364,4 @@ func exists(ctx context.Context, tx *sql.Tx, query string, args ...any) (bool, e
 		return false, fmt.Errorf("store: probe relocation row: %w", err)
 	}
 	return found, nil
-}
-
-// orderedMessage is the part of a message that decides its merged position.
-type orderedMessage struct {
-	id      string
-	created time.Time
 }

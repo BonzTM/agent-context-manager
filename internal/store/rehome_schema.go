@@ -10,15 +10,13 @@ import (
 
 // rehomeTable says how the rows of one table belong to a conversation.
 type rehomeTable struct {
-	where string   // one placeholder for the conversation ID; %s is the schema
+	where string   // selects source rows; one placeholder for the conversation ID
 	keys  []string // primary key
 	// exempt lists columns that legitimately differ after relocation.
 	exempt []string
 }
 
-func (t rehomeTable) owner(schema string) string { return strings.ReplaceAll(t.where, "%s", schema) }
-
-const ownedBySummary = " IN (SELECT id FROM %s.summaries WHERE conversation_id = ?)"
+const ownedBySummary = " IN (SELECT id FROM main.summaries WHERE conversation_id = ?)"
 
 // rehomeTables covers every table that holds conversation data. A migration
 // that adds such a table must add it here, or acm rehome refuses to run.
@@ -34,6 +32,15 @@ var rehomeTables = map[string]rehomeTable{
 	"context_items":      {where: "conversation_id = ?", keys: []string{"conversation_id", "ordinal"}},
 }
 
+// inBatch replaces " = ?" in a rule to select a JSON array of conversations.
+const inBatch = " IN (SELECT value FROM json_each(?))"
+
+// rehomeDeleteOrder names every table, with dependent rows before their owners.
+var rehomeDeleteOrder = []string{
+	"messages_fts", "summaries_fts", "summary_messages", "summary_parents", "summary_expansions",
+	"large_files", "context_items", "conversation_pins", "messages", "summaries", "conversations",
+}
+
 // rehomeSearchTables are rebuilt from their base table, so their columns are
 // fixed here and a changed layout is refused.
 var rehomeSearchTables = map[string]string{
@@ -43,6 +50,12 @@ var rehomeSearchTables = map[string]string{
 
 // rehomeLocalTables describe a database rather than its conversations.
 var rehomeLocalTables = []string{"meta", "goose_db_version"}
+
+// tableSQL fills {table}, {columns} and {where}. The values are the constants
+// above and quoted column names from the schema, never captured data.
+func tableSQL(template, table, columns, where string) string {
+	return strings.NewReplacer("{table}", table, "{columns}", columns, "{where}", where).Replace(template)
+}
 
 type rowQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -63,7 +76,7 @@ func loadRehomeColumns(ctx context.Context, db rowQuerier) (map[string]string, e
 		if err != nil {
 			return nil, err
 		}
-		columns[table] = strings.Join(list, ",")
+		columns[table] = `"` + strings.Join(list, `","`) + `"`
 	}
 	for table, want := range rehomeSearchTables {
 		list, err := matchingColumns(ctx, db, table)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,7 +126,7 @@ func (f *rehomeFixture) dump(t *testing.T, conversation string) map[string][]str
 		}
 		columns = slices.DeleteFunc(columns, func(name string) bool { return slices.Contains(rule.exempt, name) })
 		rows, err := queryStrings(t.Context(), f.db.SQL(), "SELECT json_array("+strings.Join(columns, ",")+") FROM "+table+
-			" WHERE "+rule.owner(rehomeSource)+" ORDER BY 1", conversation)
+			" WHERE "+rule.where+" ORDER BY 1", conversation)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +243,7 @@ func assertMovedFile(t *testing.T, source, target *rehomeFixture, id string) {
 	if content, rErr := os.ReadFile(uris[0]); rErr != nil || string(content) != "text moved-1" {
 		t.Fatalf("moved file = %q, %v", content, rErr)
 	}
-	assertFileMode(t, uris[0], 0o600)
+	assertOwnerOnly(t, uris[0])
 	if _, sErr := os.Stat(filepath.Join(filepath.Dir(source.path), "files", id)); !os.IsNotExist(sErr) {
 		t.Fatalf("source file directory remains: %v", sErr)
 	}
@@ -401,7 +402,7 @@ func TestListRehomeConversationsReadsRecordedDirectories(t *testing.T) {
 	for index, raw := range []string{
 		`{"cwd":"/b"}`, `{"cwd":"/a","workspacePaths":["/w"]}`, `{"cwd":"/b","n":2}`, `{"cwd":""}`, `not json`, ``,
 	} {
-		if _, _, err := fixture.AppendMessage(t.Context(), core.MessageInput{ConversationID: id, Role: core.RoleUser, Content: "x", ExternalID: fmt.Sprint(index), Raw: raw}); err != nil {
+		if _, _, err := fixture.AppendMessage(t.Context(), core.MessageInput{ConversationID: id, Role: core.RoleUser, Content: "x", ExternalID: strconv.Itoa(index), Raw: raw}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -426,6 +427,17 @@ func TestListRehomeConversationsReadsRecordedDirectories(t *testing.T) {
 	first, err := FirstWorkDirs(t.Context(), db, 10)
 	if err != nil || !slices.Equal(first, []string{"/b"}) {
 		t.Fatalf("first directories = %v, %v", first, err)
+	}
+}
+
+func TestRehomeDeletesEveryRelocatedTable(t *testing.T) {
+	if len(rehomeDeleteOrder) != len(rehomeTables)+len(rehomeSearchTables) {
+		t.Fatalf("delete order names %d tables, want %d", len(rehomeDeleteOrder), len(rehomeTables)+len(rehomeSearchTables))
+	}
+	for table := range rehomeTables {
+		if !slices.Contains(rehomeDeleteOrder, table) {
+			t.Errorf("delete order lacks %s", table)
+		}
 	}
 }
 

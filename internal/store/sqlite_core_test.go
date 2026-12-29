@@ -281,7 +281,7 @@ func TestOpenCreatesAndRepairsPrivateDatabaseFile(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	assertFileMode(t, path, 0o600)
+	assertOwnerOnly(t, path)
 
 	if err = os.Chmod(path, 0o644); err != nil {
 		t.Fatalf("weaken mode: %v", err)
@@ -291,10 +291,10 @@ func TestOpenCreatesAndRepairsPrivateDatabaseFile(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	assertFileMode(t, path, 0o600)
+	assertOwnerOnly(t, path)
 }
 
-func assertFileMode(t *testing.T, path string, want os.FileMode) {
+func assertOwnerOnly(t *testing.T, path string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		return // access is an inherited ACL; see permissions_windows.go
@@ -303,7 +303,7 @@ func assertFileMode(t *testing.T, path string, want os.FileMode) {
 	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}
-	if got := info.Mode().Perm(); got != want {
-		t.Fatalf("mode %s = %o, want %o", path, got, want)
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("mode %s = %o, want %o", path, got, 0o600)
 	}
 }

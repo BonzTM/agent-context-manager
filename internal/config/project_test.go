@@ -43,11 +43,11 @@ func git(t *testing.T, dir string, args ...string) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
-	base := []string{
+	full := slices.Concat([]string{
 		"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
 		"-c", "protocol.file.allow=always", "-c", "init.defaultBranch=main", "-C", dir,
-	}
-	cmd := exec.CommandContext(t.Context(), "git", append(base, args...)...)
+	}, args)
+	cmd := exec.CommandContext(t.Context(), "git", full...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
