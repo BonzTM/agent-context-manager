@@ -58,13 +58,15 @@ a `*` `.gitignore` into it on first use.
 | `--leaf-target-tokens` | `600` | Target size of a leaf summary |
 | `--condensed-target-tokens` | `1000` | Target size of a condensed summary |
 | `--condense-fanout` | `4` | Same-depth summaries folded into one condensed node |
-| `--condense-chunk-tokens` | `8000` | Maximum source tokens folded into one condensed node |
+| `--condense-chunk-tokens` | `8000` | Maximum summary tokens replaced by one condensed node |
 | `--max-depth` | `3` | Maximum condensed-summary depth |
 | `--truncate-tokens` | `512` | Deterministic fallback summary size |
 | `--large-file-threshold` | `25000` | Offload compacted messages above this size; `0` disables |
 | `--max-iterations` | `200` | Maximum compaction operations per conversation |
 | `--hard-fraction` | `0.8` | Warn when a finished pass is still above this fraction |
 | `--summarizer` | `deterministic` | `deterministic`, `claude`, or `codex` |
+| `--upgrade` | `false` | Regenerate existing lower-quality summaries in place instead of compacting |
+| `--max-upgrades` | `50` with a model, `5000` without | Summaries tried by one `--upgrade` run (maximum 10000) |
 
 Compaction also runs opportunistically from the capture hooks on turn-ending
 events (`Stop`, `agent-turn-complete`) with the deterministic summarizer and
@@ -121,15 +123,18 @@ baseline, hard bounds, and regression command.
 
 ## Summarizers
 
-- **`deterministic`** (default) — a structural, no-LLM summarizer. Fully offline
-  and reproducible. It compresses by truncation and structuring, so it is most
-  effective when the input is larger than the summary target.
+- **`deterministic`** (default) — an extractive, no-LLM summarizer. Fully offline
+  and reproducible. It selects verbatim statements, labels who said them, and keeps
+  explicit user rules and open questions first. See
+  [Summaries](architecture.md#summaries).
 - **`claude`** — reuses Claude Code's model via `claude -p` in headless mode.
 - **`codex`** — reuses Codex's model via `codex exec` in headless mode.
 
 The LLM summarizers reuse the host agent's existing authentication; `acm` stores
 no credentials of its own. Any failure (binary missing, authentication, rate
 limit) falls back to the deterministic summarizer, so compaction always succeeds.
+The command reports the number of fallbacks and the first reason. Existing
+summaries change only with `--upgrade`.
 Every headless model call has a 120-second deadline. On Unix the entire process
 group is terminated at the deadline; inherited output pipes have a final
 one-second drain bound on every platform.

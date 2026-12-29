@@ -10,7 +10,7 @@ import (
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
-const summaryColumns = "id, conversation_id, kind, depth, content, token_count, source_count, descendant_message_count, earliest_seq, latest_seq, created_at"
+const summaryColumns = "id, conversation_id, kind, depth, content, token_count, source_count, descendant_message_count, earliest_seq, latest_seq, created_at, summarizer, model, quality"
 
 // rollbackOnErr is the canonical deferred-rollback helper. A rollback after a
 // successful Commit returns ErrTxDone and is expected; any other rollback
@@ -58,6 +58,7 @@ func (s *SQLite) CreateLeafSummary(ctx context.Context, in core.LeafSummaryInput
 		EarliestSeq:            in.EarliestSeq,
 		LatestSeq:              in.LatestSeq,
 		CreatedAt:              now,
+		SummaryProvenance:      in.SummaryProvenance,
 	}
 	if insErr := insertSummary(ctx, tx, sum); insErr != nil {
 		return core.Summary{}, insErr
@@ -109,6 +110,7 @@ func (s *SQLite) CreateCondensedSummary(ctx context.Context, in core.CondensedSu
 		EarliestSeq:            in.EarliestSeq,
 		LatestSeq:              in.LatestSeq,
 		CreatedAt:              now,
+		SummaryProvenance:      in.SummaryProvenance,
 	}
 	if insErr := insertSummary(ctx, tx, sum); insErr != nil {
 		return core.Summary{}, insErr
@@ -127,9 +129,10 @@ func (s *SQLite) CreateCondensedSummary(ctx context.Context, in core.CondensedSu
 
 func insertSummary(ctx context.Context, tx *sql.Tx, sum core.Summary) error {
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO summaries ("+summaryColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO summaries ("+summaryColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		sum.ID, sum.ConversationID, string(sum.Kind), sum.Depth, sum.Content, sum.TokenCount,
-		sum.SourceCount, sum.DescendantMessageCount, sum.EarliestSeq, sum.LatestSeq, fmtTime(sum.CreatedAt)); err != nil {
+		sum.SourceCount, sum.DescendantMessageCount, sum.EarliestSeq, sum.LatestSeq, fmtTime(sum.CreatedAt),
+		sum.Summarizer, sum.Model, int(sum.Quality)); err != nil {
 		return fmt.Errorf("store: insert summary: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -226,7 +229,7 @@ WHERE summaries_fts MATCH ?`
 		)
 		if sErr := rows.Scan(&sum.ID, &sum.ConversationID, &kind, &sum.Depth, &sum.Content, &sum.TokenCount,
 			&sum.SourceCount, &sum.DescendantMessageCount, &sum.EarliestSeq, &sum.LatestSeq, &createdAt,
-			&snip, &score, &active); sErr != nil {
+			&sum.Summarizer, &sum.Model, &sum.Quality, &snip, &score, &active); sErr != nil {
 			return nil, fmt.Errorf("store: scan summary hit: %w", sErr)
 		}
 		sum.Kind = core.SummaryKind(kind)
@@ -293,20 +296,7 @@ func (s *SQLite) SummaryChildren(ctx context.Context, summaryID string) ([]core.
 	if err != nil {
 		return nil, fmt.Errorf("store: summary children: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-
-	var out []core.Summary
-	for rows.Next() {
-		sum, sErr := scanSummary(rows)
-		if sErr != nil {
-			return nil, fmt.Errorf("store: scan summary: %w", sErr)
-		}
-		out = append(out, sum)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate children: %w", err)
-	}
-	return out, nil
+	return scanSummaries(rows)
 }
 
 // ListContextItems returns the conversation's active window in order.
@@ -347,10 +337,14 @@ func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string,
 	if _, dErr := tx.ExecContext(ctx, "DELETE FROM context_items WHERE conversation_id = ?", conversationID); dErr != nil {
 		return fmt.Errorf("store: clear context items: %w", dErr)
 	}
+	insert, pErr := tx.PrepareContext(ctx,
+		"INSERT INTO context_items (conversation_id, ordinal, item_type, ref_id) VALUES (?, ?, ?, ?)")
+	if pErr != nil {
+		return fmt.Errorf("store: prepare context item: %w", pErr)
+	}
+	defer func() { _ = insert.Close() }()
 	for i, it := range items {
-		if _, iErr := tx.ExecContext(ctx,
-			"INSERT INTO context_items (conversation_id, ordinal, item_type, ref_id) VALUES (?, ?, ?, ?)",
-			conversationID, i, string(it.Type), it.RefID); iErr != nil {
+		if _, iErr := insert.ExecContext(ctx, conversationID, i, string(it.Type), it.RefID); iErr != nil {
 			return fmt.Errorf("store: insert context item: %w", iErr)
 		}
 	}
@@ -421,7 +415,8 @@ func scanSummary(sc rowScanner) (core.Summary, error) {
 		createdAt string
 	)
 	if err := sc.Scan(&sum.ID, &sum.ConversationID, &kind, &sum.Depth, &sum.Content, &sum.TokenCount,
-		&sum.SourceCount, &sum.DescendantMessageCount, &sum.EarliestSeq, &sum.LatestSeq, &createdAt); err != nil {
+		&sum.SourceCount, &sum.DescendantMessageCount, &sum.EarliestSeq, &sum.LatestSeq, &createdAt,
+		&sum.Summarizer, &sum.Model, &sum.Quality); err != nil {
 		return core.Summary{}, err
 	}
 	sum.Kind = core.SummaryKind(kind)

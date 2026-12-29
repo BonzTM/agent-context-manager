@@ -36,41 +36,62 @@ func (c *Compactor) Assemble(ctx context.Context, conversationID string) ([]Rend
 	if err != nil {
 		return nil, err
 	}
-
-	out := make([]RenderedItem, 0, len(w))
-	for _, it := range w {
-		switch it.typ {
-		case core.ContextMessage:
-			m, gErr := c.store.GetMessage(ctx, it.refID)
-			if gErr != nil {
-				return nil, gErr
-			}
-			out = append(out, c.messageItem(m))
-		case core.ContextSummary:
-			s, gErr := c.store.GetSummary(ctx, it.refID)
-			if gErr != nil {
-				return nil, gErr
-			}
-			content := renderSummary(s)
-			out = append(out, RenderedItem{
-				Type:                core.ContextSummary,
-				RefID:               s.ID,
-				Role:                core.RoleUser,
-				Content:             content,
-				Tokens:              s.TokenCount,
-				RenderedTokens:      c.counter.Count(content),
-				Depth:               s.Depth,
-				EarliestSeq:         s.EarliestSeq,
-				LatestSeq:           s.LatestSeq,
-				RepresentedMessages: s.DescendantMessageCount,
-				IsSummary:           true,
-				HasOffloadReference: hasOffloadReference(content),
-			})
-		default:
-			return nil, fmt.Errorf("engine: unknown context item type %q", it.typ)
+	messages, summaries, err := c.loadWindow(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RenderedItem, len(w))
+	for i, it := range w {
+		if it.typ == core.ContextMessage {
+			out[i] = c.messageItem(messages[it.refID])
+		} else {
+			out[i] = c.summaryItem(summaries[it.refID])
 		}
 	}
 	return out, nil
+}
+
+// loadWindow loads every body of the window in one query per kind.
+func (c *Compactor) loadWindow(ctx context.Context, w []windowItem) (map[string]core.Message, map[string]core.Summary, error) {
+	var messageIDs, summaryIDs []string
+	for _, it := range w {
+		if it.typ == core.ContextMessage {
+			messageIDs = append(messageIDs, it.refID)
+		} else {
+			summaryIDs = append(summaryIDs, it.refID)
+		}
+	}
+	messages := make(map[string]core.Message, len(messageIDs))
+	if len(messageIDs) > 0 {
+		loaded, err := c.store.MessagesByID(ctx, messageIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, m := range loaded {
+			messages[m.ID] = m
+		}
+	}
+	summaries := make(map[string]core.Summary, len(summaryIDs))
+	if len(summaryIDs) > 0 {
+		loaded, err := c.store.SummariesByID(ctx, summaryIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, sum := range loaded {
+			summaries[sum.ID] = sum
+		}
+	}
+	return messages, summaries, nil
+}
+
+func (c *Compactor) summaryItem(s core.Summary) RenderedItem {
+	content := renderSummary(s)
+	return RenderedItem{
+		Type: core.ContextSummary, RefID: s.ID, Role: core.RoleUser, Content: content,
+		Tokens: s.TokenCount, RenderedTokens: c.counter.Count(content), Depth: s.Depth,
+		EarliestSeq: s.EarliestSeq, LatestSeq: s.LatestSeq, RepresentedMessages: s.DescendantMessageCount,
+		IsSummary: true, HasOffloadReference: hasOffloadReference(content),
+	}
 }
 
 func (c *Compactor) messageItem(m core.Message) RenderedItem {
