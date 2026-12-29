@@ -60,7 +60,7 @@ func TestUpgradeSummaryOnlyRaisesQuality(t *testing.T) {
 	} {
 		sum := createLeaf(t, sq, conv.ID, test.name, core.SummaryProvenance{Quality: test.from})
 		replaced, err := sq.UpgradeSummary(t.Context(), core.SummaryUpgrade{
-			ID: sum.ID, Content: "after", TokenCount: 1, SummaryProvenance: core.SummaryProvenance{Quality: test.to},
+			ID: sum.ID, Content: "after", TokenCount: 1, Quality: test.to,
 		})
 		if err != nil || replaced != test.want {
 			t.Errorf("%s: replaced = %t err=%v, want %t", test.name, replaced, err, test.want)
@@ -79,7 +79,7 @@ func TestUpgradeSummaryKeepsIndexInStepWhenRowIDsDiverge(t *testing.T) {
 		t.Fatalf("shift rowids: %v", err)
 	}
 	if replaced, err := sq.UpgradeSummary(t.Context(), core.SummaryUpgrade{
-		ID: second.ID, Content: "zebrafish", TokenCount: 1, SummaryProvenance: core.SummaryProvenance{Quality: core.QualityModel},
+		ID: second.ID, Content: "zebrafish", TokenCount: 1, Quality: core.QualityModel,
 	}); err != nil || !replaced {
 		t.Fatalf("replaced = %t err=%v", replaced, err)
 	}

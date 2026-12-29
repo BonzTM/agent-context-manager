@@ -29,5 +29,4 @@ import (
 	_ "github.com/bonztm/agent-context-manager/internal/privacy"
 	_ "github.com/bonztm/agent-context-manager/internal/store"
 	_ "github.com/bonztm/agent-context-manager/internal/testutil"
-	_ "github.com/bonztm/agent-context-manager/internal/tokens"
 )

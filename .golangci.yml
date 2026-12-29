@@ -158,8 +158,9 @@ linters:
           allow:
             - github.com/bonztm/agent-context-manager/internal/core$
             - github.com/bonztm/agent-context-manager/internal/summarize$
+            - github.com/bonztm/agent-context-manager/internal/tokens$
           deny:
-            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "a summarizer implements core.Summarizer and nothing else"}
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "a summarizer implements core.Summarizer and estimates tokens"}
         testutil:
           list-mode: lax
           files: ["**/internal/testutil/**", "!$test"]

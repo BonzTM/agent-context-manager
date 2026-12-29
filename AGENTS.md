@@ -37,7 +37,7 @@ The linter enforces this map, and `make boundary-check` proves it. See [ADR 0005
 | `internal/store` | SQL, migrations, backup | `core` |
 | `internal/engine` | compaction and window assembly | `core`, `explore` |
 | `internal/explore` | digests of large content | nothing |
-| `internal/summarize` | deterministic and CLI summarizers | `core` |
+| `internal/summarize` | deterministic and CLI summarizers | `core`, `tokens` |
 | `internal/privacy` | policy and redaction | `core` |
 | `internal/agents` | hook payloads, transcripts, recall output | `core` |
 | `internal/opencode` | the context plan for OpenCode | `core`, `engine` |
