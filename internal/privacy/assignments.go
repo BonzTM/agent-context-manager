@@ -1,0 +1,390 @@
+package privacy
+
+import (
+	"strings"
+)
+
+const (
+	// maxWeakScan bounds the search for the end of a quoted value that will
+	// probably be kept, because its text is scanned again.
+	maxWeakScan = 1024
+	maxSpaces   = 64
+)
+
+// assignment is one name, separator and value in plain or escaped text.
+type assignment struct {
+	key      string
+	keyQuote string // the quote around the name, with its escaping
+	kind     keyKind
+	form     valueForm
+	list     bool // the value is an element of a quoted list
+	start    int  // value start, inside any quotes
+	end      int
+}
+
+// assignments redacts name=value, name: value and "name": "value" in text. It
+// walks the separators and looks back a bounded distance for a name, so the
+// cost is linear, and it accepts quotes escaped at any depth.
+func (r *redactor) assignments(value string) string {
+	output := splicer{source: value}
+	for index := 0; index < len(value); {
+		offset := strings.IndexAny(value[index:], ":=")
+		if offset < 0 {
+			break
+		}
+		at := index + offset
+		found, next := parseAssignment(value, at, output.last)
+		index = next
+		if found.kind == keyNone {
+			continue
+		}
+		for ok := true; ok; found, ok = nextListItem(value, found) {
+			if r.replaceValue(&output, found) {
+				index = max(found.end, next)
+			}
+		}
+	}
+	return output.result()
+}
+
+// nextListItem returns the quoted element after found in "name": ["a", "b"].
+func nextListItem(value string, found assignment) (assignment, bool) {
+	if !found.list {
+		return found, false
+	}
+	run, _, quoted := openingQuote(value, found.end)
+	comma := skipSpaces(value, found.end+run+1)
+	if !quoted || comma >= len(value) || value[comma] != ',' {
+		return found, false
+	}
+	if _, _, quoted = openingQuote(value, skipSpaces(value, comma+1)); !quoted {
+		return found, false
+	}
+	found.locateValue(value, comma+1)
+	return found, true
+}
+
+func (r *redactor) replaceValue(output *splicer, found assignment) bool {
+	redacted, ok := r.keyedValue(found.kind, found.key, output.source[found.start:found.end], found.form)
+	if !ok {
+		return false
+	}
+	if !found.form.quoted && strings.HasSuffix(found.keyQuote, `"`) {
+		// "password": 12345678 needs a string in place of the number.
+		redacted = found.keyQuote + redacted + found.keyQuote
+	}
+	output.replace(found.start, found.end, redacted)
+	return true
+}
+
+// parseAssignment reads the assignment around the separator at offset at. It
+// returns the offset where scanning resumes.
+func parseAssignment(value string, at, floor int) (found assignment, next int) {
+	after, declared, ok := separator(value, at)
+	if !ok {
+		return found, after
+	}
+	found.key, found.keyQuote = keyBefore(value, at, floor)
+	found.kind = classifyKey(found.key)
+	if found.kind == keyNone {
+		return found, after
+	}
+	tight := at > 0 && value[at-1] != ' ' && after < len(value) && value[after] != ' '
+	upper := found.key == strings.ToUpper(found.key)
+	found.form.env = upper && tight && value[at] == '='
+	found.form.code = declared && !upper
+	found.locateValue(value, after)
+	return found, after
+}
+
+// separator classifies the operator at offset at. Comparisons, scopes and
+// arrows are not assignments, except => before a quoted value.
+func separator(value string, at int) (after int, declared, ok bool) {
+	after = at + 1
+	next := byte(0)
+	if after < len(value) {
+		next = value[after]
+	}
+	if value[at] == ':' {
+		switch next {
+		case ':':
+			return after + 1, false, false
+		case '=':
+			return after + 1, true, true
+		}
+		return after, false, true
+	}
+	if next == '=' || next == '~' {
+		return after + 1, false, false
+	}
+	if at > 0 && strings.IndexByte("!<>", value[at-1]) >= 0 {
+		return after, false, false
+	}
+	if next == '>' {
+		_, _, quoted := openingQuote(value, skipSpaces(value, after+1))
+		return after + 1, false, quoted
+	}
+	return after, false, true
+}
+
+func skipSpaces(value string, index int) int {
+	for limit := index + maxSpaces; index < len(value) && index < limit && (value[index] == ' ' || value[index] == '\t'); {
+		index++
+	}
+	return index
+}
+
+func isKeyByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+}
+
+// keyBefore returns the name that ends before offset at, without crossing
+// floor, and the quote around it.
+func keyBefore(value string, at, floor int) (key, quote string) {
+	end := at
+	for limit := at - maxSpaces; end > floor && end > limit && (value[end-1] == ' ' || value[end-1] == '\t'); {
+		end--
+	}
+	if end > floor && value[end-1] == ']' { // environ["DB_PASSWORD"] = ...
+		end--
+	}
+	if end > floor && strings.IndexByte("\"'`", value[end-1]) >= 0 {
+		quoteEnd := end
+		end--
+		for end > floor && value[end-1] == '\\' {
+			end--
+		}
+		quote = value[end:quoteEnd]
+	}
+	start := end
+	for start > floor && end-start <= maxKeyLength && isKeyByte(value[start-1]) {
+		start--
+	}
+	return trimEscapeLetter(value, start, end), quote
+}
+
+// trimEscapeLetter drops the letter of an escaped line break or tab in front of
+// a name, unless the name only makes sense with that letter: \token.
+func trimEscapeLetter(value string, start, end int) string {
+	key := value[start:end]
+	if start == 0 || key == "" || value[start-1] != '\\' || strings.IndexByte("nrt", key[0]) < 0 {
+		return key
+	}
+	if classifyKey(key[1:]) == keyNone {
+		return key
+	}
+	return key[1:]
+}
+
+// locateValue finds the value that starts at or after offset after.
+func (found *assignment) locateValue(value string, after int) {
+	found.start = skipSpaces(value, after)
+	if found.start < len(value) && value[found.start] == '[' {
+		inside := skipSpaces(value, found.start+1)
+		if _, _, found.list = openingQuote(value, inside); found.list {
+			found.start = inside
+		}
+	}
+	run, quote, quoted := openingQuote(value, found.start)
+	if quoted {
+		found.form.quoted = true
+		found.start += run + 1
+		limit := len(value)
+		if found.kind == keyWeak {
+			limit = min(limit, found.start+maxWeakScan)
+		}
+		found.end = quotedEnd(value[:limit], found.start, quote, run)
+		return
+	}
+	switch {
+	case found.kind == keyAuthorization || found.kind == keyCookie:
+		found.end = headerEnd(value, found.start)
+	case found.form.env:
+		found.end = wordEnd(value, found.start)
+	default:
+		found.end = trimWord(value, found.start, wordEnd(value, found.start))
+	}
+}
+
+// openingQuote reports the quote at index and the backslashes in front of it.
+func openingQuote(value string, index int) (run int, quote byte, ok bool) {
+	for index+run < len(value) && value[index+run] == '\\' {
+		run++
+	}
+	if index+run < len(value) && strings.IndexByte("\"'`", value[index+run]) >= 0 {
+		return run, value[index+run], true
+	}
+	return 0, 0, false
+}
+
+// quotedEnd returns the offset of the closing quote, before its backslashes. A
+// quote opened after run backslashes closes at a quote after run backslashes,
+// where each backslash of the value itself adds run+1 pairs. Fewer backslashes
+// close an outer string. Without a closing quote the value ends with its line.
+func quotedEnd(value string, start int, quote byte, run int) int {
+	backslashes := 0
+	for index := start; index < len(value); index++ {
+		switch c := value[index]; {
+		case c == '\\':
+			backslashes++
+			continue
+		case c == '\n':
+			return index
+		case c == quote && (backslashes < run || backslashes%(2*(run+1)) == run):
+			return index - min(backslashes, run)
+		}
+		backslashes = 0
+	}
+	return len(value) - min(backslashes, len(value)-start)
+}
+
+// wordEnd returns the end of an unquoted value: white space, a quote, or an
+// escaped line break or quote.
+func wordEnd(value string, start int) int {
+	index := start
+	for index < len(value) {
+		switch value[index] {
+		case ' ', '\t', '\r', '\n', '"', '\'', '`':
+			return index
+		case '\\':
+			after := index
+			for after < len(value) && value[after] == '\\' {
+				after++
+			}
+			if after == len(value) || strings.IndexByte("nrt\"'`", value[after]) >= 0 {
+				return index
+			}
+			index = after
+			continue
+		}
+		index++
+	}
+	return index
+}
+
+// trimWord removes list, query and closing punctuation around an unquoted value.
+func trimWord(value string, start, end int) int {
+	for index := start; index < end; index++ {
+		switch value[index] {
+		case ';':
+			return index
+		case '&', ',':
+			if name := value[index+1 : end]; name == "" || startsAssignment(name) {
+				return index
+			}
+		}
+	}
+	if isRedacted(value[start:end]) {
+		return end
+	}
+	return start + len(strings.TrimRight(value[start:end], ",)]}"))
+}
+
+func startsAssignment(text string) bool {
+	for index := 0; index < len(text) && index < maxKeyLength; index++ {
+		if text[index] == '=' || text[index] == ':' {
+			return index > 0
+		}
+		if !isKeyByte(text[index]) {
+			return false
+		}
+	}
+	return false
+}
+
+// headerEnd returns the end of a header value: its line or an enclosing quote.
+func headerEnd(value string, start int) int {
+	index := start
+	for index < len(value) {
+		end := wordEnd(value, index)
+		if end >= len(value) || (value[end] != ' ' && value[end] != '\t') {
+			return end
+		}
+		index = end + 1
+	}
+	return index
+}
+
+// flagValues redacts the argument after a flag such as --password, in a shell
+// line or in a quoted argument list.
+func (r *redactor) flagValues(value string) string {
+	output := splicer{source: value}
+	for index := 0; index < len(value); {
+		offset := strings.Index(value[index:], "--")
+		if offset < 0 {
+			break
+		}
+		start := index + offset
+		end := start + 2
+		for end < len(value) && end-start <= maxKeyLength && isKeyByte(value[end]) {
+			end++
+		}
+		index = end
+		if !isSecretFlag(value[start:end]) {
+			continue
+		}
+		found, ok := flagArgument(value, start, end)
+		if ok && r.replaceValue(&output, found) {
+			index = found.end
+		}
+	}
+	return output.result()
+}
+
+func flagArgument(value string, start, end int) (assignment, bool) {
+	found := assignment{key: value[start+2 : end], kind: keyStrong, form: valueForm{env: true}}
+	if classifyKey(found.key) == keyCookie {
+		found.kind = keyCookie
+	}
+	after := end
+	if run, _, quoted := openingQuote(value, after); quoted {
+		after = skipSpaces(value, after+run+1)
+		if after >= len(value) || value[after] != ',' {
+			return found, false
+		}
+		after++
+	}
+	found.start = skipSpaces(value, after)
+	if found.start == end || found.start >= len(value) || value[found.start] == '-' {
+		return found, false
+	}
+	found.locateValue(value, after)
+	return found, found.end > found.start
+}
+
+// markupValues redacts <password>value</password>.
+func (r *redactor) markupValues(value string) string {
+	if !strings.Contains(value, "</") {
+		return value
+	}
+	output := splicer{source: value}
+	for _, match := range r.detectors.markup.FindAllStringSubmatchIndex(value, -1) {
+		key := value[match[2]:match[3]]
+		found := assignment{key: key, kind: classifyKey(key), form: valueForm{quoted: true}, start: match[4], end: match[5]}
+		if found.kind != keyNone {
+			r.replaceValue(&output, found)
+		}
+	}
+	return output.result()
+}
+
+// namedValues redacts the two-line YAML form of an environment list:
+// name: DB_PASSWORD, then value: ... on the next line.
+func (r *redactor) namedValues(value string) string {
+	if !containsAny(value, []string{"value", "VALUE", "Value"}) {
+		return value
+	}
+	output := splicer{source: value}
+	for _, match := range r.detectors.named.FindAllStringSubmatchIndex(value, -1) {
+		key := value[match[2]:match[3]]
+		found := assignment{key: key, kind: classifyKey(key), form: valueForm{env: true}}
+		if found.kind == keyNone || match[1] < output.last {
+			continue
+		}
+		found.locateValue(value, match[1])
+		if found.end > found.start {
+			r.replaceValue(&output, found)
+		}
+	}
+	return output.result()
+}

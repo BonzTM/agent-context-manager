@@ -43,25 +43,42 @@ allow_values = ["not-a-real-secret"]
 
 Session, tool, and path rules use Go filepath globs. Path rules inspect bounded
 structured hook fields whose names contain `path` or `file`, plus `cwd`.
-Supported exclusion classes are `secrets`, `private-key`, `aws-key`,
-`github-token`, `api-token`, `jwt`, `bearer-token`, `credential`, and
-`personal-data` (email addresses and US SSN-shaped values).
+Supported exclusion classes are `secrets` (any secret class), each class in the
+table below, and `personal-data` (email addresses and US SSN-shaped values).
+Exclusion ignores `allow_values`.
 
-Default redaction recognizes private-key blocks, AWS access-key IDs, GitHub and
-`sk-` API tokens, JWTs, bearer tokens, and common credential assignments.
-Markers such as `[REDACTED:api-token]` replace matches in both canonical content
-and raw hook JSON. Allow values bypass a matching redaction and should therefore
-contain only reviewed false positives.
+| Class | Recognizes |
+|---|---|
+| `private-key` | PEM and PGP private-key blocks, also truncated ones |
+| `credential` | Values of secret-like names: `password`, `api_key`, `clientSecret`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`; flags such as `--password X`; `curl -u`, `sshpass -p`, `mysql -p` |
+| `url-credential` | The password in `scheme://user:password@host`, or a token in `https://TOKEN@host` |
+| `auth-header`, `bearer-token` | `Authorization` values (the scheme word stays), and bearer tokens elsewhere |
+| `cookie` | `Cookie` and `Set-Cookie` values |
+| `aws-key`, `github-token`, `gitlab-token`, `npm-token`, `google-api-key`, `slack-token`, `vault-token`, `ceph-key`, `jwt` | Tokens with the format of that product |
+| `api-token` | Anthropic, OpenAI and other `sk-` keys, Stripe, SendGrid, DigitalOcean, Hugging Face, PyPI, Docker, Tailscale and age keys |
 
-Policy files are bounded to 1 MiB and 128 rules per category. Raw JSON path
-inspection and per-message redaction also have finite work limits; exceeding a
-limit rejects the capture before persistence.
+Markers such as `[REDACTED:api-token]` replace matches in message content, raw
+hook JSON, tool names and conversation titles. A session or event ID that
+contains a secret becomes `redacted-<digest>`, so distinct IDs stay distinct.
+JSON is decoded at every nesting level, so escaped quotes and line breaks do not
+hide a secret, and redacted JSON stays valid JSON. Allow values bypass a match
+that contains them and should therefore contain only reviewed false positives.
+
+Detection is a heuristic. It prefers to hide a harmless value rather than store
+a likely credential, but it keeps references such as `${DB_PASSWORD}` and code
+such as `password := getPassword()`. It cannot recognize a secret without a
+known format or a telling name, for example a password in a prose sentence. Use
+`exclude_tools` and `exclude_paths` for sources that hold secrets.
+
+Policy files are bounded to 1 MiB and 128 rules per category. Redaction work
+grows linearly with message size.
 
 ## Data flow guarantee
 
 Privacy filtering runs in `core.Service.Ingest` before `EnsureConversation` and
 `AppendMessage`. Consequently excluded or original secret values do not enter:
 
+- conversation titles, tool names, or session and event IDs;
 - message rows or raw payloads;
 - FTS indexes;
 - summary sources or generated summaries;
@@ -71,6 +88,46 @@ Privacy filtering runs in `core.Service.Ingest` before `EnsureConversation` and
 Excluded sessions create no conversation or message rows. Operational logs and
 CLI results report counts and redaction classes, never the matched values.
 
-Changing policy is prospective. Use dry-run-first `acm prune` when older retained
-data must be removed; see [Session lifecycle](session-lifecycle.md) for pins,
-expansion gates, verified backups, and rollback.
+The filter runs in the shared ingest path. It is therefore the same for Claude
+Code, Codex and Antigravity (`acm hook`) and for OpenCode (`acm ingest`).
+
+Changing policy is prospective. Use `acm scrub` for secrets that are already
+stored. Use dry-run-first `acm prune` when older retained data must be removed;
+see [Session lifecycle](session-lifecycle.md) for pins, expansion gates,
+verified backups, and rollback.
+
+## Remove stored secrets
+
+WARNING: `acm scrub --apply` cannot be undone.
+
+WARNING: Stop your agents before you use `--apply`. The final steps lock the
+database, and a hook that fires during that time can lose its message.
+
+1. Run `acm scrub`. It changes no captured data and prints counts per table and
+   class, never a value.
+2. Add false positives to `allow_values`, and run `acm scrub` again.
+3. Make sure that the disk has free space of about twice the database size.
+   SQLite needs it to rewrite the file.
+4. Run `acm scrub --apply`. If it stops early, run it again; it continues after
+   the last completed batch.
+5. Delete old backups in `.acm/backups` when you no longer need them. A scrub
+   does not change them, and they can still hold the secrets.
+6. Rotate every credential that was stored. A scrub does not make it safe again.
+
+A scrub covers messages, summaries, titles, search indexes, large-file
+descriptions, and offloaded files. It keeps message IDs and identity hashes, so
+a source event with its own ID is still recognized when it is ingested again. An
+event without an ID is identified by a hash of its redacted payload, so a replay
+of one that was scrubbed is stored again, redacted. Stored token counts are not
+recalculated. Exclusion rules do not delete older messages.
+
+`--apply` makes no backup, because a backup would keep the secrets. To make one
+anyway, pass `--backup <path>`, and delete that file after you check the result.
+Offloaded files are not part of it.
+
+`--apply` turns on SQLite `secure_delete`, rebuilds both search indexes,
+truncates the write-ahead log, and runs `VACUUM`. It overwrites replaced
+offloaded files before it removes them. The old bytes are then gone from the
+files that ACM owns. Filesystem snapshots, copy-on-write or journaling
+filesystems, SSD wear leveling, and external backups can still hold older
+copies. ACM cannot erase those.
