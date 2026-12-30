@@ -171,6 +171,7 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 	}
 
 	res := Result{BeforeTokens: windowTokens(w)}
+	loaded := &loadedMessages{bySummary: make(map[string][]core.Message)}
 	soft := int(c.cfg.SoftFraction * float64(c.cfg.ModelContextTokens))
 	for range c.cfg.MaxIterations {
 		if !archiveAll && windowTokens(w) <= soft {
@@ -178,7 +179,7 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 		}
 		protected := protectedSet(w, c.cfg.FreshTailMessages, c.cfg.FreshTailTokens)
 		if start, end, ok := findMessageBlock(w, protected, c.cfg.LeafChunkTokens); ok {
-			leaf, lErr := c.makeLeaf(ctx, conversationID, w[start:end], &res)
+			leaf, lErr := c.makeLeaf(ctx, conversationID, w[start:end], loaded, &res)
 			if lErr != nil {
 				return Result{}, lErr
 			}
@@ -187,7 +188,7 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 			continue
 		}
 		if start, end, ok := condenseRun(w, c.cfg.CondenseFanout, c.cfg.MaxDepth, c.cfg.CondenseChunkTokens); ok {
-			cond, cErr := c.makeCondensed(ctx, conversationID, w[start:end], &res)
+			cond, cErr := c.makeCondensed(ctx, conversationID, w[start:end], loaded, &res)
 			if cErr != nil {
 				return Result{}, cErr
 			}
@@ -247,7 +248,7 @@ func (c *Compactor) persist(ctx context.Context, conversationID string, w []wind
 	return c.store.ReplaceContextItems(ctx, conversationID, items)
 }
 
-func (c *Compactor) makeLeaf(ctx context.Context, conversationID string, block []windowItem, res *Result) (windowItem, error) {
+func (c *Compactor) makeLeaf(ctx context.Context, conversationID string, block []windowItem, loaded *loadedMessages, res *Result) (windowItem, error) {
 	ids := refIDs(block)
 	existing, err := c.existingSummary(ctx, core.DeriveSummaryID(conversationID, core.SummaryLeaf, 0, ids))
 	if err != nil || existing != nil {
@@ -274,21 +275,24 @@ func (c *Compactor) makeLeaf(ctx context.Context, conversationID string, block [
 	if err != nil {
 		return windowItem{}, err
 	}
+	loaded.put(sum.ID, messages)
 	return summaryItem(sum), nil
 }
 
 // makeCondensed summarizes the original messages beneath the block, not the text
 // of its summaries, so that an omission or error in one level is not carried into
 // the next.
-func (c *Compactor) makeCondensed(ctx context.Context, conversationID string, block []windowItem, res *Result) (windowItem, error) {
+func (c *Compactor) makeCondensed(ctx context.Context, conversationID string, block []windowItem, loaded *loadedMessages, res *Result) (windowItem, error) {
 	ids, depth := refIDs(block), block[0].depth+1
 	existing, err := c.existingSummary(ctx, core.DeriveSummaryID(conversationID, core.SummaryCondensed, depth, ids))
 	if err != nil || existing != nil {
 		return reuse(existing, res), err
 	}
-	messages, err := c.store.SourceMessages(ctx, ids)
-	if err != nil {
-		return windowItem{}, err
+	messages := loaded.take(ids)
+	if messages == nil {
+		if messages, err = c.store.SourceMessages(ctx, ids); err != nil {
+			return windowItem{}, err
+		}
 	}
 	made, err := c.summarizeMessages(ctx, core.SummaryCondensed, depth, messages, windowTokens(block), &res.Fallbacks)
 	if err != nil {
@@ -308,6 +312,7 @@ func (c *Compactor) makeCondensed(ctx context.Context, conversationID string, bl
 	if err != nil {
 		return windowItem{}, err
 	}
+	loaded.put(sum.ID, messages)
 	return summaryItem(sum), nil
 }
 

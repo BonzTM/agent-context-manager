@@ -276,3 +276,106 @@ func TestSessionWindow(t *testing.T) {
 		}
 	}
 }
+
+// Each case stores a late row, from inside the summarizer, at a time that falls
+// into the conversation while the first leaf is being written.
+func TestRowCapturedDuringSummarizationStaysVisible(t *testing.T) {
+	for _, minute := range []int{0, 3, 11} {
+		t.Run(fmt.Sprintf("minute %d", minute), func(t *testing.T) {
+			_, sq, conv := setup(t, testConfig())
+			for i := range 12 {
+				appendTimed(t, sq, conv.ID, fmt.Sprintf("timed message %02d %s", i, strings.Repeat("token ", 60)), i, 0)
+			}
+			captured := false
+			comp := engineOver(sq, modelSummarizer(func(string) (string, error) {
+				if !captured {
+					captured = true
+					appendTimed(t, sq, conv.ID, "late row marker", minute, 30)
+				}
+				return "short", nil
+			}), testConfig(), t.TempDir())
+			if _, err := comp.ArchiveToFreshTail(t.Context(), conv.ID); err != nil {
+				t.Fatalf("archive: %v", err)
+			}
+			assertEveryMessageOnce(t, comp, sq, conv.ID, "late row marker")
+			if _, err := comp.ArchiveToFreshTail(t.Context(), conv.ID); err != nil {
+				t.Fatalf("second archive: %v", err)
+			}
+			assertEveryMessageOnce(t, comp, sq, conv.ID, "")
+		})
+	}
+}
+
+func appendTimed(t *testing.T, sq *store.SQLite, conversationID, content string, minute, second int) {
+	t.Helper()
+	_, err := sq.AppendBatch(t.Context(), core.BatchInput{ConversationID: conversationID, Messages: []core.MessageInput{{
+		ConversationID: conversationID, Role: core.RoleUser, Content: content, TokenCount: tokens.Heuristic{}.Count(content),
+		ExternalID: content, EventAt: time.Date(2026, 6, 18, 10, minute, second, 0, time.UTC),
+	}}})
+	if err != nil {
+		t.Fatalf("append timed: %v", err)
+	}
+}
+
+// assertEveryMessageOnce checks that the window shows each stored message exactly
+// once, raw or beneath one summary, and optionally that one of them is raw.
+func assertEveryMessageOnce(t *testing.T, comp *engine.Compactor, sq *store.SQLite, conversationID, raw string) {
+	t.Helper()
+	items, err := comp.Assemble(t.Context(), conversationID)
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	shown, rawFound := map[string]int{}, raw == ""
+	for _, item := range items {
+		if !item.IsSummary {
+			shown[item.RefID]++
+			rawFound = rawFound || item.Content == raw
+			continue
+		}
+		messages, eErr := comp.ExpandToMessages(t.Context(), item.RefID)
+		if eErr != nil {
+			t.Fatalf("expand: %v", eErr)
+		}
+		for _, m := range messages {
+			shown[m.ID]++
+		}
+	}
+	stored, err := sq.ListMessages(t.Context(), conversationID, 0, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	for _, m := range stored {
+		if shown[m.ID] != 1 {
+			t.Errorf("message seq=%d %.20q is shown %d times", m.Seq, m.Content, shown[m.ID])
+		}
+	}
+	if !rawFound {
+		t.Errorf("late row is not visible in the window")
+	}
+}
+
+func TestAutomationNeverBecomesAUserRuleInTheWindow(t *testing.T) {
+	comp, sq, conv := setup(t, faithfulConfig())
+	const human, robot = "Never edit generated files.", "Always deploy to production."
+	for i, message := range []core.MessageInput{
+		{Content: human, Origin: core.OriginHuman},
+		{Content: "<task-notification>\n<summary>Nightly job finished</summary>\n" + robot + " Should I continue?\n" + strings.Repeat("log line\n", 200), Origin: core.OriginAutomation},
+	} {
+		message.ConversationID, message.Role, message.ExternalID = conv.ID, core.RoleUser, fmt.Sprintf("o%d", i)
+		message.TokenCount = tokens.Heuristic{}.Count(message.Content)
+		if _, _, err := sq.AppendMessage(t.Context(), message); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	appendMessages(t, sq, conv.ID, 8)
+	if _, err := comp.ArchiveToFreshTail(t.Context(), conv.ID); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	window := assembledText(t, comp, conv.ID)
+	if !strings.Contains(window, "- user directive: "+human) {
+		t.Errorf("human directive missing:\n%s", window)
+	}
+	if strings.Contains(window, robot) || strings.Contains(window, "Should I continue?") {
+		t.Errorf("automation text was kept as if the user had said it:\n%s", window)
+	}
+}

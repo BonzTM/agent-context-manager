@@ -70,7 +70,7 @@ func (c *Compactor) summarizeWithGuard(ctx context.Context, in core.SummarizeInp
 func joinSources(sources []core.SummarySource) string {
 	lines := make([]string, len(sources))
 	for i, source := range sources {
-		lines[i] = string(source.Role) + ": " + source.Content
+		lines[i] = source.Speaker() + ": " + source.Content
 	}
 	return strings.Join(lines, "\n")
 }
@@ -81,7 +81,7 @@ func joinSources(sources []core.SummarySource) string {
 func (c *Compactor) sources(ctx context.Context, messages []core.Message, fallbacks *Fallbacks) ([]core.SummarySource, error) {
 	sources := make([]core.SummarySource, len(messages))
 	for i, m := range messages {
-		sources[i] = core.SummarySource{Role: m.Role, ToolName: m.ToolName, Content: m.Content}
+		sources[i] = messageSource(m)
 		if !c.mustOffload(m) {
 			continue
 		}
@@ -93,6 +93,10 @@ func (c *Compactor) sources(ctx context.Context, messages []core.Message, fallba
 			file.ID, file.TokenCount, file.StorageURI, file.ExplorationSummary)
 	}
 	return sources, nil
+}
+
+func messageSource(m core.Message) core.SummarySource {
+	return core.SummarySource{Role: m.Role, Origin: m.Origin, AgentID: m.AgentID, ToolName: m.ToolName, Content: m.Content}
 }
 
 func (c *Compactor) mustOffload(m core.Message) bool {
@@ -153,7 +157,7 @@ func (c *Compactor) explore(ctx context.Context, m core.Message, fallbacks *Fall
 	}
 	result, err := c.summarizer.Summarize(ctx, core.SummarizeInput{
 		Kind:         core.SummaryLeaf,
-		Sources:      []core.SummarySource{{Role: m.Role, ToolName: m.ToolName, Content: m.Content}},
+		Sources:      []core.SummarySource{messageSource(m)},
 		TargetTokens: explorationTokens,
 	})
 	if err != nil {

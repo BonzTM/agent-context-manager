@@ -151,8 +151,28 @@ type CondensedSummaryInput struct {
 // kept apart from the text so that a summary can say who made a statement.
 type SummarySource struct {
 	Role     Role
+	Origin   Origin
+	AgentID  string // host subagent id; empty for the main agent
 	ToolName string
 	Content  string
+}
+
+// Automated reports whether no person wrote a user-role message. An unknown
+// origin does not count as automated.
+func (s SummarySource) Automated() bool {
+	return s.Role == RoleUser && s.Origin == OriginAutomation
+}
+
+// Speaker names who produced the message, for use in summary text.
+func (s SummarySource) Speaker() string {
+	name := string(s.Role)
+	if s.Automated() {
+		name = "automation"
+	}
+	if s.AgentID != "" {
+		name += " (subagent " + s.AgentID + ")"
+	}
+	return name
 }
 
 // SummarizeInput asks a Summarizer to compress Sources to roughly TargetTokens.
