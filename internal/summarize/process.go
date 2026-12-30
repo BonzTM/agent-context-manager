@@ -22,7 +22,6 @@ const (
 	// MaxModelOutputBytes bounds the stdout of one headless invocation. More is an
 	// error, never a silent cut: a truncated answer can read like a complete one.
 	MaxModelOutputBytes = 8 << 20
-	maxModelStderrBytes = 64 << 10
 )
 
 // ErrModelOutputTooLarge reports a headless call that exceeded MaxModelOutputBytes.
@@ -63,7 +62,7 @@ func execRunner(ctx context.Context, argv []string, stdin string, limits execLim
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = strings.NewReader(stdin)
 	stdout := &cappedBuffer{limit: limits.maxOutput, stop: cancel}
-	stderr := &boundedBuffer{limit: maxModelStderrBytes}
+	stderr := &tailBuffer{}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	switch {
@@ -72,7 +71,7 @@ func execRunner(ctx context.Context, argv []string, stdin string, limits execLim
 	case err != nil && callCtx.Err() != nil:
 		return "", fmt.Errorf("summarize: exec %s: %w", argv[0], callCtx.Err())
 	case err != nil:
-		return "", fmt.Errorf("summarize: exec %s: %w: %s", argv[0], err, strings.TrimSpace(stderr.String()))
+		return "", exitError(argv[0], err, stderr, stdin)
 	}
 	return stdout.buffer.String(), nil
 }

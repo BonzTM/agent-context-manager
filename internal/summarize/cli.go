@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
@@ -29,7 +30,17 @@ type CLISummarizer struct {
 	argv       []string
 	run        Runner
 	fallback   core.Summarizer
+	failures   int // in a row
 }
+
+// maxConsecutiveFailures is how often in a row a model may fail before it is not
+// called again. A model that hangs costs its full timeout every time.
+const maxConsecutiveFailures = 3
+
+var errSuspended = errors.New("the model failed repeatedly and is not called again")
+
+// Suspended reports whether the model is no longer called.
+func (c *CLISummarizer) Suspended() bool { return c.failures >= maxConsecutiveFailures }
 
 // NewCLISummarizer builds a CLI-backed summarizer. The prompt is always written
 // to the command's stdin.
@@ -54,9 +65,10 @@ func Codex(run Runner, fallback core.Summarizer) *CLISummarizer {
 func (c *CLISummarizer) Provenance() core.SummaryProvenance { return c.provenance }
 
 // Summarize runs the agent CLI. On any error or empty output it returns the
-// fallback's result with FallbackReason set.
+// fallback's result with FallbackReason set. After maxConsecutiveFailures in a row
+// it no longer calls the CLI. A CLISummarizer is not safe for concurrent use.
 func (c *CLISummarizer) Summarize(ctx context.Context, in core.SummarizeInput) (core.SummarizeResult, error) {
-	text, err := c.call(ctx, buildPrompt(in))
+	text, err := c.summarizeWithModel(ctx, in)
 	if err != nil {
 		// A canceled run must stop, not continue at a lower quality.
 		if ctx.Err() != nil {
@@ -70,6 +82,19 @@ func (c *CLISummarizer) Summarize(ctx context.Context, in core.SummarizeInput) (
 		return result, nil
 	}
 	return core.SummarizeResult{Text: restoreDirectives(text, in), SummaryProvenance: c.provenance}, nil
+}
+
+func (c *CLISummarizer) summarizeWithModel(ctx context.Context, in core.SummarizeInput) (string, error) {
+	if c.Suspended() {
+		return "", errSuspended
+	}
+	text, err := c.call(ctx, buildPrompt(in))
+	if err != nil {
+		c.failures++
+		return "", err
+	}
+	c.failures = 0
+	return text, nil
 }
 
 // Answer asks the host agent's model a focused question over the sources and
@@ -98,25 +123,34 @@ func (c *CLISummarizer) call(ctx context.Context, prompt string) (string, error)
 }
 
 // restoreDirectives appends explicit user rules that the model left out or
-// reworded, so that a rule survives verbatim whichever summarizer ran.
+// reworded, so that a rule survives verbatim whichever summarizer ran. When not
+// all of them fit, the newest are restored.
 func restoreDirectives(text string, in core.SummarizeInput) string {
 	budget := max(int(restoredShare*float64(in.TargetTokens)), minRestoredTokens)
 	present := foldSpace(text)
-	var restored strings.Builder
-	for _, item := range readSources(in.Sources) {
+	var restored []string
+	for _, item := range slices.Backward(readSources(in.Sources)) {
 		if item.kind != kindDirective || strings.Contains(present, foldSpace(item.text)) {
 			continue
 		}
-		line := "\n" + item.render()
+		fitted, ok := item.fit(max(budget/2, minStatementTokens) * charsPerToken)
+		if !ok {
+			continue
+		}
+		line := "\n" + fitted.render()
 		if cost := countTokens(line); cost <= budget {
 			budget -= cost
-			restored.WriteString(line)
+			restored = append(restored, line)
 		}
 	}
-	return text + restored.String()
+	slices.Reverse(restored)
+	return text + strings.Join(restored, "")
 }
 
-func foldSpace(text string) string { return strings.Join(strings.Fields(text), " ") }
+// foldSpace makes texts comparable that differ only in their line breaks.
+func foldSpace(text string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(text, strings.TrimSpace(lineMark), " ")), " ")
+}
 
 func buildAnswerPrompt(question string, sources []string, maxTokens int) string {
 	var b strings.Builder

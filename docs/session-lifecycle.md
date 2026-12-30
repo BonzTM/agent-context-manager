@@ -49,13 +49,14 @@ then the number of messages and summaries that would be lost:
 | `eligible` | Inactive and not pinned. `--apply` deletes it. |
 | `pinned` | Kept. No flag overrides a pin. |
 | `in-use` | Kept, because a summary was expanded within `--older-than`. |
-| `unexpanded` | Kept. Only with `--require-expanded`. |
+| `unexpanded` | Kept. Only with `--require-expanded`, and only when it is not `in-use`. |
 
-`--require-expanded` restores the earlier rule: a conversation with any summary that
-was never expanded is kept. `--force` ignores expansion state in both modes.
+`--require-expanded` adds a condition: a conversation with any summary that was never
+expanded is kept as well. `--force` ignores expansion state in both modes.
 [ADR 10](adr/0010-inactivity-based-retention.md) records why the default changed.
 
-A conversation that receives a message or a pin while the backup is written is kept.
+A conversation that receives a message or a pin, or whose summary is expanded, while the
+backup is written is kept. With `--force` an expansion does not count.
 
 Apply mode creates an owner-only `pre-prune-*.db` snapshot through SQLite
 `VACUUM INTO`, reopens it, and requires integrity/FTS parity before beginning the

@@ -304,7 +304,7 @@ func (s *SQLite) ListContextItems(ctx context.Context, conversationID string) ([
 
 // ReplaceContextItems atomically replaces a conversation's active window. A
 // message that a concurrent capture stored where the new window would hide it is
-// added to the window.
+// added to the window. An item that is listed twice is stored once.
 func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string, items []core.ContextItem) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -312,7 +312,7 @@ func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string,
 	}
 	defer rollbackOnErr(tx, &err)
 
-	items, err = keepHiddenRows(ctx, tx, conversationID, items)
+	items, err = keepHiddenRows(ctx, tx, conversationID, uniqueItems(items))
 	if err != nil {
 		return err
 	}
@@ -334,6 +334,18 @@ func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string,
 		return fmt.Errorf("store: commit: %w", cErr)
 	}
 	return nil
+}
+
+func uniqueItems(items []core.ContextItem) []core.ContextItem {
+	seen := make(map[string]bool, len(items))
+	unique := make([]core.ContextItem, 0, len(items))
+	for _, item := range items {
+		if !seen[item.RefID] {
+			seen[item.RefID] = true
+			unique = append(unique, item)
+		}
+	}
+	return unique
 }
 
 // CreateLargeFile records an offloaded large file. It is idempotent on the

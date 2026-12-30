@@ -96,12 +96,14 @@ and carry-over read. It could not give the host more context, because the host
 never sends acm's window. A smaller budget does help: summaries then exist before
 the host discards the turns.
 
-A window pass reads metadata in one query and loads message text only for the
+A window pass reads metadata in one read transaction and loads message text only for the
 spans it folds. A pass that changes nothing writes nothing.
 
 A capture can store a row while a pass is summarizing. If the row falls inside a
 summarized span, the summary does not cover it. When the pass stores its window, it
-adds every such row in its place, in the same transaction, so the row stays visible.
+adds every such row in its place, in the same transaction, so the row stays visible. A
+stored window that lists a message twice, or that lists one a summary covers, is
+repaired by the next pass.
 
 ### Summaries
 
@@ -121,7 +123,7 @@ it:
 
 **The deterministic summarizer is extractive.** It splits original messages into
 statements and selects whole statements for the token target. Every line is a
-verbatim piece of a message with a label for who said it and what it is, for
+verbatim piece of a message, apart from line breaks, with a label for who said it and what it is, for
 example `user directive`, `assistant question`, `assistant unresolved`, or
 `tool Bash error`. Doubt wins over certainty: a question or a hedged claim is
 never labeled as a decision. Statements are kept in this order: user directives,
@@ -130,6 +132,22 @@ other user requests, tool calls, other assistant text. Each kind has a share of
 the budget, so no kind crowds out the rest. Tool output is replaced by its size in
 lines and characters, next to the command and its first error lines. The last line
 counts what was left out.
+
+**A statement keeps what changes its meaning.** A prohibition without its list says
+the opposite, so these stay together as one statement:
+
+- a lead-in and its whole list, and a list with the sentence that judges it;
+- the lines of a wrapped sentence;
+- a sentence and the one that limits it, such as "Except on production.";
+- a question and its answer, also when the answer is the next message;
+- a prohibition and the code block, quotation, or section it introduces.
+
+When a rule contradicts an earlier one, the later one holds. A repeated statement
+therefore keeps its last place, and rules and decisions are selected newest first. A
+statement may use a third of the budget. A longer one is cut, with a marker before its
+text, for example `user directive [cut: 4 of 30 list items]`. A list that is judged only
+by the sentence after it is never cut, but left out and counted. The rules for
+grouping are heuristics for English prose; in doubt they join.
 
 A user-role message with origin `automation` (a scheduled task, a background report,
 or another session) is labeled `automation` and reduced to one line. Its rules and
@@ -163,9 +181,9 @@ what it replaces:
 3. **Deterministic truncation** — needs no model and always ends. For a source of
    only a few tokens the result can still be larger than the source.
 
-When the requested summarizer fails, the deterministic one takes over. The command
-reports how often that happened and why, and the node records what really produced
-it.
+When the requested summarizer fails, the deterministic one takes over. After three
+failures in a row the model is not called again in that run. The command reports how
+often the fallback was used and why, and the node records what really produced it.
 
 ### Upgrading summaries
 
@@ -194,7 +212,9 @@ would fire acm's global hooks and be captured as a new conversation.
 Codex hooks are in `hooks.json`, hence `--disable hooks`. Hooks that an administrator
 sets through managed Claude Code policy still run. Prompts go to stdin, not into the
 process list. Single-response calls run in an empty temporary directory, with a time
-limit and an 8 MiB output limit; more output is an error. OpenCode and Antigravity
+limit and an 8 MiB output limit; more output is an error. A failure is reported with
+the exit status and at most 200 characters of the last stderr line. The line is
+withheld when it repeats part of the prompt, because Codex echoes the prompt there. OpenCode and Antigravity
 have no nested summarizer.
 
 ### Large-file offload

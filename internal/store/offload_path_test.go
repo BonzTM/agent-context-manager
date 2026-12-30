@@ -95,7 +95,7 @@ func (c offloadCase) check(t *testing.T, path string, removed, kept int) {
 
 func prune(t *testing.T, f *rehomeFixture, conversation, filesDir string) OffloadCleanup {
 	t.Helper()
-	result, err := f.DeleteConversations(t.Context(), []string{conversation}, f.now.Add(time.Hour))
+	result, err := f.DeleteConversations(t.Context(), []string{conversation}, PruneGuard{InactiveBefore: f.now.Add(time.Hour)})
 	must(t, err)
 	cleanup, err := RemoveOffloads(filesDir, result.Offloads)
 	must(t, err)

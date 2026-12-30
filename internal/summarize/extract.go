@@ -5,19 +5,22 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/tokens"
 )
 
 const (
-	// maxStatementRunes caps every statement except explicit directives,
-	// instructions, and questions, whose exact wording matters.
+	// maxStatementRunes caps every statement except directives, instructions,
+	// and questions.
 	maxStatementRunes = 300
 	// minFooterTarget is the smallest budget that can spare tokens to report
 	// what was left out.
 	minFooterTarget = 100
 	footerReserve   = 30
+	// minStatementTokens is the length that a rule may have in any budget.
+	minStatementTokens = 40
 	// minUsefulTokens is the smallest budget a cut statement is still worth.
 	minUsefulTokens = 6
 )
@@ -59,26 +62,90 @@ func extract(in core.SummarizeInput, target int) string {
 	return strings.Join(lines, "\n")
 }
 
-// readSources reads every source and drops statements that repeat an earlier one.
+// readSources reads every source, gives an answer its question, and keeps only the
+// last of equal statements, because what was said last holds.
 func readSources(sources []core.SummarySource) []statement {
-	seen := make(map[string]bool)
-	var out []statement
-	for _, source := range sources {
-		for _, item := range readStatements(source) {
-			key := item.label + "\x00" + item.agent + "\x00" + item.text + "\x00" + item.note
-			if !seen[key] {
-				seen[key] = true
-				out = append(out, item)
-			}
+	statements := readConversation(sources)
+	last := make(map[string]int)
+	for index, item := range statements {
+		last[item.key()] = index
+	}
+	out := make([]statement, 0, len(last))
+	for index, item := range statements {
+		if last[item.key()] == index {
+			out = append(out, item)
 		}
 	}
 	return out
 }
 
+func (s statement) key() string {
+	return strings.Join([]string{s.label, s.agent, s.text, s.note}, "\x00")
+}
+
+// readConversation reads the sources in order. An answer means nothing without
+// its question, so it takes the question along.
+func readConversation(sources []core.SummarySource) []statement {
+	var out []statement
+	var asker core.SummarySource
+	asked := false
+	for _, source := range sources {
+		statements := readStatements(source)
+		if source.Role == core.RoleTool || source.Automated() || len(statements) == 0 {
+			out = append(out, statements...)
+			continue
+		}
+		if asked && source.Role != asker.Role && source.AgentID == asker.AgentID && isAnswer(source.Role, statements[0]) {
+			question := lastQuestion(out)
+			statements[0].note = replyNote(out[question])
+			statements[0].kind = min(statements[0].kind, kindQuestion)
+			if out[question].kind == kindQuestion {
+				out = slices.Delete(out, question, question+1)
+			}
+		}
+		out = append(out, statements...)
+		asker, asked = source, statements[len(statements)-1].asks
+	}
+	return out
+}
+
+// lastQuestion returns the index of the last statement that asks something.
+func lastQuestion(statements []statement) int {
+	for index := len(statements) - 1; index > 0; index-- {
+		if statements[index].asks {
+			return index
+		}
+	}
+	return 0
+}
+
+// isAnswer reports whether a statement answers the question before it. A user who
+// is asked something answers it; an assistant often starts to work instead.
+func isAnswer(role core.Role, first statement) bool {
+	if first.kind == kindQuestion {
+		return false
+	}
+	return role == core.RoleUser || answers[firstWord(first.text)] || len(strings.Fields(first.text)) <= 4
+}
+
+func replyNote(question statement) string {
+	text, _ := cutRunes(question.text, maxStatementRunes)
+	return fmt.Sprintf("[in reply to %s: %s]", question.label, text)
+}
+
 func (e *extraction) fill() {
 	byKind := make([][]int, kindCount)
-	for index, item := range e.statements {
+	for index := range e.statements {
+		item, ok := e.statements[index].fit(e.statementLimit(e.statements[index].kind))
+		if !ok {
+			continue // counted as elided
+		}
+		e.statements[index] = item
 		byKind[item.kind] = append(byKind[item.kind], index)
+	}
+	// A later rule or decision can replace an earlier one, so the newest go first.
+	for _, kind := range []statementKind{kindDirective, kindInstruction, kindDecision} {
+		slices.Reverse(byKind[kind])
 	}
 	for kind, indexes := range byKind {
 		e.take(indexes, int(kindShare[kind]*float64(e.budget)))
@@ -91,7 +158,17 @@ func (e *extraction) fill() {
 	}
 }
 
-// take adds statements, oldest first, while the used budget stays within limit.
+// statementLimit is the longest text of one statement. Rules and questions may
+// use a third of the budget, because their exact wording matters.
+func (e *extraction) statementLimit(kind statementKind) int {
+	limit := max(e.budget/3, minStatementTokens) * charsPerToken
+	if kind == kindDirective || kind == kindInstruction || kind == kindQuestion {
+		return limit
+	}
+	return min(limit, maxStatementRunes)
+}
+
+// take adds statements in the given order while the used budget stays within limit.
 func (e *extraction) take(indexes []int, limit int) {
 	for _, index := range indexes {
 		if limit-e.used < minUsefulTokens {
@@ -117,7 +194,10 @@ func (e *extraction) takeHead(byKind [][]int) {
 		}
 		item := e.statements[indexes[0]]
 		room := max(e.budget, minUsefulTokens)*charsPerToken - len(item.label) - len(item.agent)
-		item.text, _ = cutRunes(item.text, max(room, minUsefulTokens*charsPerToken))
+		item, ok := item.fit(max(room, minUsefulTokens*charsPerToken))
+		if !ok {
+			continue
+		}
 		line := item.render()
 		e.chosen[indexes[0]] = line
 		e.used += countTokens(line)
@@ -166,22 +246,49 @@ func (e *extraction) footer() string {
 }
 
 func (s statement) render() string {
-	text := s.text
-	if s.kind != kindDirective && s.kind != kindInstruction && s.kind != kindQuestion {
-		var cut int
-		if text, cut = cutRunes(text, maxStatementRunes); cut > 0 {
-			text += fmt.Sprintf(" [+%d chars]", cut)
-		}
-	}
 	line := "- " + s.label
 	if s.agent != "" {
 		line += " (subagent " + s.agent + ")"
 	}
-	line += ": " + text
+	if s.cut != "" {
+		line += " " + s.cut
+	}
+	line += ": " + s.text
 	if s.note != "" {
 		line += " " + s.note
 	}
 	return line
+}
+
+// fit cuts a statement to limit runes and puts a marker before its text, where a
+// reader sees it first. A list keeps its lead-in and loses whole items. ok is
+// false for a statement that would mean something else when cut.
+func (s statement) fit(limit int) (fitted statement, ok bool) {
+	total := utf8.RuneCountInString(s.text)
+	if total <= limit {
+		return s, true
+	}
+	if s.atomic {
+		return s, false
+	}
+	if len(s.items) > 0 && utf8.RuneCountInString(s.lead) <= limit {
+		shown := 0
+		s.text = s.lead
+		for _, item := range s.items {
+			if utf8.RuneCountInString(s.text)+utf8.RuneCountInString(item)+1 > limit {
+				break
+			}
+			s.text += " " + item
+			shown++
+		}
+		s.text += " …"
+		s.cut = fmt.Sprintf("[cut: %d of %d list items]", shown, len(s.items))
+		return s, true
+	}
+	var missing int
+	s.text, missing = cutRunes(s.text, limit)
+	s.cut = fmt.Sprintf("[cut: %d more chars]", missing)
+	return s, true
 }
 
 func elidedOutput(lines, chars int) string {

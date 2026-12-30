@@ -28,14 +28,19 @@ const (
 	kindCount
 )
 
-// statement is one verbatim substring of an original message, labeled with who
-// said it and what it is. The text is never rewritten.
+// statement is a verbatim part of an original message, labeled with who said it
+// and what it is. Apart from line breaks the text is never rewritten.
 type statement struct {
-	kind  statementKind
-	label string
-	agent string // subagent that produced it; empty for the main agent
-	text  string
-	note  string // what was left out right after text, in acm's own words
+	kind   statementKind
+	label  string
+	agent  string // subagent that produced it; empty for the main agent
+	text   string
+	note   string   // context or what was left out, in acm's own words
+	cut    string   // marker that text is incomplete; shown before the text
+	lead   string   // lead-in of a list
+	items  []string // items of that list
+	atomic bool     // must not be cut
+	asks   bool     // ends with a question
 }
 
 const (
@@ -46,8 +51,8 @@ const (
 
 var (
 	directiveCues = []string{
-		"must", "mustn't", "never", "always", "do not", "don't", "make sure", "ensure",
-		"required", "requirement", "forbidden", "not allowed", "under no circumstances", "important", "critical",
+		"must", "mustn't", "you may not", "never", "always", "do not", "don't", "make sure", "ensure",
+		"required", "requirement", "forbidden", "prohibited", "not allowed", "under no circumstances", "important", "critical",
 	}
 	instructionCues = []string{
 		"should", "shouldn't", "use", "avoid", "prefer", "only", "keep", "instead", "stop", "remember", "no longer", "cannot",
@@ -127,29 +132,62 @@ func automationLine(content string) string {
 }
 
 func spokenStatements(source core.SummarySource) []statement {
-	var out []statement
-	fenced := false
-	for line := range strings.SplitSeq(source.Content, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "```") {
-			fenced = !fenced
-			continue
-		}
-		if line == "" {
-			continue
-		}
-		if fenced {
-			out = append(out, classify(source.Role, line))
-			continue
-		}
-		for _, sentence := range splitSentences(line) {
-			out = append(out, classify(source.Role, sentence))
-		}
+	units := groupPieces(splitPieces(source.Content))
+	out := make([]statement, len(units))
+	for i := range units {
+		out[i] = describeUnit(source.Role, &units[i])
 	}
 	return out
 }
 
-// classify labels a statement by role and form. Doubt wins over certainty: a
+// describeUnit labels a unit by its own words. Code and quotations are context:
+// their words are not the speaker's.
+func describeUnit(role core.Role, u *unit) statement {
+	described := make([]statement, 0, len(u.pieces))
+	for _, p := range u.pieces {
+		if p.kind != pieceCode && p.kind != pieceQuote {
+			described = append(described, classify(role, p.text))
+		}
+	}
+	out := combine(role, described)
+	out.text, out.atomic, out.asks = joinPieces(u.pieces), u.atomic, isQuestion(u.last().text)
+	out.lead, out.items = u.split()
+	return out
+}
+
+// combine gives a unit the strongest kind of its parts. Doubt still wins in what
+// an assistant says, and a question among a user's rules stays visible.
+func combine(role core.Role, parts []statement) statement {
+	if len(parts) == 0 {
+		return statement{kind: plainKind(role), label: string(role) + " quotation"}
+	}
+	best, doubt := parts[0], statement{kind: kindCount}
+	for _, part := range parts {
+		if part.kind < best.kind {
+			best = part
+		}
+		if (part.kind == kindQuestion || part.kind == kindOpen) && part.kind < doubt.kind {
+			doubt = part
+		}
+	}
+	switch {
+	case doubt.kind == kindCount:
+	case role == core.RoleAssistant:
+		best = doubt
+	case doubt.kind == kindQuestion && best.kind == kindDirective:
+		best.label += ", question"
+	}
+	return statement{kind: best.kind, label: best.label}
+}
+
+func plainKind(role core.Role) statementKind {
+	if role == core.RoleAssistant {
+		return kindNarrative
+	}
+	return kindRequest
+}
+
+// classify labels a piece of text by role and form. Doubt wins over certainty: a
 // question or a hedged claim is never labeled as a decision.
 func classify(role core.Role, text string) statement {
 	lower := normalizeCue(text)
@@ -157,21 +195,19 @@ func classify(role core.Role, text string) statement {
 	fromUser := role != core.RoleAssistant
 	switch {
 	case isQuestion(text):
-		return statement{kind: kindQuestion, label: who + " question", text: text}
+		return statement{kind: kindQuestion, label: who + " question"}
 	case fromUser && hasCue(lower, directiveCues):
-		return statement{kind: kindDirective, label: who + " directive", text: text}
+		return statement{kind: kindDirective, label: who + " directive"}
 	case hasCue(lower, openCues):
-		return statement{kind: kindOpen, label: who + " unresolved", text: text}
+		return statement{kind: kindOpen, label: who + " unresolved"}
 	case fromUser && hasCue(lower, instructionCues):
-		return statement{kind: kindInstruction, label: who + " instruction", text: text}
+		return statement{kind: kindInstruction, label: who + " instruction"}
 	case hasCue(lower, decisionCues):
-		return statement{kind: kindDecision, label: who + " decision", text: text}
+		return statement{kind: kindDecision, label: who + " decision"}
 	case hasCue(lower, directiveCues):
-		return statement{kind: kindDecision, label: who + " constraint", text: text}
-	case fromUser:
-		return statement{kind: kindRequest, label: who, text: text}
+		return statement{kind: kindDecision, label: who + " constraint"}
 	default:
-		return statement{kind: kindNarrative, label: who, text: text}
+		return statement{kind: plainKind(role), label: who}
 	}
 }
 
@@ -228,15 +264,41 @@ func outputLines(output string) func(yield func(string) bool) {
 
 func isErrorLine(line string) bool {
 	lower := strings.ToLower(line)
-	if !hasCue(lower, errorCues) {
-		return false
-	}
+	return hasCue(lower, errorCues) && hasCue(withoutNoErrorMarks(lower), errorCues)
+}
+
+// withoutNoErrorMarks blanks the parts of a line that report no error, so that
+// "0 errors, 3 failed" is judged by the rest. "10 failed" holds no such part.
+func withoutNoErrorMarks(lower string) string {
 	for _, mark := range noErrorMarks {
-		if strings.Contains(lower, mark) {
-			return false
+		for offset := 0; ; {
+			index := strings.Index(lower[offset:], mark)
+			if index < 0 {
+				break
+			}
+			start, end := offset+index, offset+index+len(mark)
+			offset = end
+			if continuesNumberOrWord(lower[:start]) {
+				continue
+			}
+			for end < len(lower) && lower[end] >= 'a' && lower[end] <= 'z' {
+				end++
+			}
+			lower = lower[:start] + strings.Repeat(" ", end-start) + lower[end:]
 		}
 	}
-	return true
+	return lower
+}
+
+// continuesNumberOrWord reports whether text ends in a word or in the first part
+// of a number such as "1," or "2.".
+func continuesNumberOrWord(text string) bool {
+	last, size := utf8.DecodeLastRuneInString(text)
+	if last == ',' || last == '.' {
+		last, _ = utf8.DecodeLastRuneInString(text[:len(text)-size])
+		return unicode.IsDigit(last)
+	}
+	return isWordRune(last)
 }
 
 // excerptError keeps the part of an overlong output line that holds the error.
@@ -296,35 +358,6 @@ func containsWord(text, word string) bool {
 
 func isWordRune(r rune) bool {
 	return r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_')
-}
-
-// splitSentences cuts a line after sentence punctuation that is followed by
-// white space. The pieces are substrings of the line.
-func splitSentences(line string) []string {
-	var out []string
-	start := 0
-	for i := 0; i+1 < len(line); i++ {
-		if !strings.ContainsRune(".!?", rune(line[i])) || line[i+1] != ' ' || endsWithAbbreviation(line[start:i+1]) {
-			continue
-		}
-		out = append(out, strings.TrimSpace(line[start:i+1]))
-		start = i + 1
-	}
-	if rest := strings.TrimSpace(line[start:]); rest != "" {
-		out = append(out, rest)
-	}
-	return out
-}
-
-// endsWithAbbreviation also covers list numbers such as "1.".
-func endsWithAbbreviation(text string) bool {
-	lower := strings.ToLower(text)
-	for _, abbreviation := range abbreviations {
-		if strings.HasSuffix(lower, abbreviation) {
-			return true
-		}
-	}
-	return strings.Trim(text, "0123456789. ") == ""
 }
 
 // cutRunes returns at most limit runes of text and how many were left out.

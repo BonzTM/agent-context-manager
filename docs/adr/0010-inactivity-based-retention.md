@@ -26,8 +26,9 @@ still wanted. A recent expansion does show that.
    verified backup before deletion, and one transaction.
 4. Both modes state what is lost: conversations, messages, and summaries.
 5. Eligibility is checked again inside the delete transaction, so a conversation that
-   resumed or was pinned while the backup was written is kept.
-6. `--require-expanded` keeps the earlier rule. `--force` ignores expansion state.
+   resumed, was used, or was pinned while the backup was written is kept.
+6. `--require-expanded` keeps conversations with a never-expanded summary as well.
+   `--force` ignores expansion state.
 
 ## Alternatives
 

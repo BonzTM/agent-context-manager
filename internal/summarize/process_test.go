@@ -90,3 +90,28 @@ func skipWithoutShell(t *testing.T) {
 		t.Skip("stub CLI is a POSIX shell script")
 	}
 }
+
+func TestPromptEchoNeverReachesAnError(t *testing.T) {
+	skipWithoutShell(t)
+	const prompt = "line one of the talk\nthe secret plan is to rename the module\n"
+	for name, test := range map[string]struct{ script, want string }{
+		"plain echo":       {"cat >&2; exit 3", "withheld"},
+		"prefixed echo":    {"sed 's/^/user> /' >&2; exit 3", "withheld"},
+		"huge echo":        {"cat >/dev/null; yes 'the secret plan is to rename the module' | head -n 20000 >&2; exit 3", "withheld"},
+		"reason after it":  {"cat >&2; echo 'usage limit reached' >&2; exit 3", "usage limit reached"},
+		"very long reason": {"cat >/dev/null; printf 'x%.0s' $(seq 5000) >&2; exit 3", "xxx…"},
+		"silent":           {"exit 3", "exit status 3"},
+	} {
+		_, runErr := execRunner(t.Context(), []string{"sh", "-c", test.script}, prompt, execLimits{timeout: 10 * time.Second, maxOutput: 1024})
+		streamErr := ExecJSONLines(t.Context(), []string{"sh", "-c", test.script}, prompt, 10*time.Second, 5, 1024, func([]byte) error { return nil })
+		for _, err := range []error{runErr, streamErr} {
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "exit status 3") {
+				t.Errorf("%s: error = %.300v, want exit status and %q", name, err, test.want)
+				continue
+			}
+			if strings.Contains(err.Error(), "secret plan") || strings.Contains(err.Error(), "line one") || len(err.Error()) > 400 {
+				t.Errorf("%s: error carries conversation text or is too long: %.300v", name, err)
+			}
+		}
+	}
+}

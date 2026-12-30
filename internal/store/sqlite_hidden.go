@@ -26,6 +26,12 @@ func keepHiddenRows(ctx context.Context, tx *sql.Tx, conversationID string, item
 	if err != nil || len(hidden) == 0 {
 		return items, err
 	}
+	// A damaged window can have held a message that a summary covers as well.
+	covered, err := coveredMessages(ctx, tx, summaryRefs(items))
+	if err != nil {
+		return nil, err
+	}
+	hidden = slices.DeleteFunc(hidden, func(row positioned) bool { return covered[row.id] })
 	starts, err := itemStarts(ctx, tx, items)
 	if err != nil {
 		return nil, err
@@ -42,6 +48,16 @@ func keepHiddenRows(ctx context.Context, tx *sql.Tx, conversationID string, item
 		out = append(out, core.ContextItem{Type: core.ContextMessage, RefID: row.id})
 	}
 	return out, nil
+}
+
+func summaryRefs(items []core.ContextItem) []string {
+	var ids []string
+	for _, item := range items {
+		if item.Type == core.ContextSummary {
+			ids = append(ids, item.RefID)
+		}
+	}
+	return ids
 }
 
 // hiddenRows returns, in seq order, the messages that neither the window nor a

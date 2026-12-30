@@ -55,7 +55,7 @@ func newPruneCmd(a *app) *cobra.Command {
 	}
 	cmd.Flags().DurationVar(&options.olderThan, "older-than", 30*24*time.Hour, "select conversations inactive for this duration")
 	cmd.Flags().BoolVar(&options.apply, "apply", false, "create a verified backup and delete eligible conversations")
-	cmd.Flags().BoolVar(&options.requireExpanded, "require-expanded", false, "keep every conversation that has a never-expanded summary (the former default)")
+	cmd.Flags().BoolVar(&options.requireExpanded, "require-expanded", false, "keep also every conversation that has a never-expanded summary")
 	cmd.Flags().BoolVar(&options.force, "force", false, "ignore expansion state; pins still win")
 	cmd.Flags().StringVar(&options.backup, "backup", "", "pre-delete backup path (default: project backups directory)")
 	cmd.Flags().IntVar(&options.limit, "max-conversations", defaultPruneLimit, "maximum conversations considered")
@@ -82,11 +82,11 @@ func runPrune(cmd *cobra.Command, a *app, options pruneOptions) error {
 		fmt.Fprintf(cmd.OutOrStdout(), "mode=%s eligible=%d considered=%d\n", pruneMode(options.apply), len(eligible), len(candidates))
 		return nil
 	}
-	return applyPrune(cmd, a, sq, db, eligible, options.backup, before)
+	return applyPrune(cmd, a, sq, db, eligible, options, before)
 }
 
-func applyPrune(cmd *cobra.Command, a *app, sq *store.SQLite, db *store.DB, eligible []core.PruneCandidate, backupPath string, before time.Time) error {
-	ctx := cmd.Context()
+func applyPrune(cmd *cobra.Command, a *app, sq *store.SQLite, db *store.DB, eligible []core.PruneCandidate, options pruneOptions, before time.Time) error {
+	ctx, backupPath := cmd.Context(), options.backup
 	if backupPath == "" {
 		stamp := a.clock.Now().UTC().Format("20060102-150405.000000000")
 		backupPath = filepath.Join(filepath.Dir(a.cfg.DBPath), "backups", "pre-prune-"+stamp+".db")
@@ -98,7 +98,7 @@ func applyPrune(cmd *cobra.Command, a *app, sq *store.SQLite, db *store.DB, elig
 	for i, candidate := range eligible {
 		ids[i] = candidate.Conversation.ID
 	}
-	result, err := sq.DeleteConversations(ctx, ids, before)
+	result, err := sq.DeleteConversations(ctx, ids, store.PruneGuard{InactiveBefore: before, IgnoreExpansions: options.force})
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func applyPrune(cmd *cobra.Command, a *app, sq *store.SQLite, db *store.DB, elig
 		return fmt.Errorf("prune: database committed but offload cleanup failed; restore %s if rollback is required: %w", backupPath, err)
 	}
 	if skipped := len(ids) - result.Deleted; skipped > 0 {
-		fmt.Fprintf(cmd.OutOrStdout(), "kept %d conversations that became active or pinned during the run\n", skipped)
+		fmt.Fprintf(cmd.OutOrStdout(), "kept %d conversations that were used or pinned during the run\n", skipped)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "backup=%s deleted=%d offloads=%d kept_files=%d mode=apply\n", backupPath, result.Deleted, cleanup.Removed, cleanup.Kept)
 	return nil
@@ -136,13 +136,10 @@ func pruneStatus(candidate core.PruneCandidate, options pruneOptions, before tim
 		return prunePinned
 	case options.force:
 		return pruneEligible
-	case options.requireExpanded:
-		if candidate.UnexpandedSummary > 0 {
-			return pruneUnexpanded
-		}
-		return pruneEligible
 	case !candidate.LastExpanded.Before(before):
 		return pruneInUse
+	case options.requireExpanded && candidate.UnexpandedSummary > 0:
+		return pruneUnexpanded
 	default:
 		return pruneEligible
 	}

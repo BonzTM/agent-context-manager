@@ -214,7 +214,7 @@ func TestDeletingConversationRemovesRecoveryState(t *testing.T) {
 	must(t, f.CompleteHostCompaction(t.Context(), f.id, "", "s"))
 	f.claim(t, true, "msg_a")
 	f.clock.Advance(time.Hour)
-	_, err := f.DeleteConversations(t.Context(), []string{f.id}, f.clock.Now())
+	_, err := f.DeleteConversations(t.Context(), []string{f.id}, PruneGuard{InactiveBefore: f.clock.Now()})
 	must(t, err)
 	left, err := queryStrings(t.Context(), f.db, "SELECT epoch FROM host_compactions UNION ALL SELECT epoch FROM recall_injections")
 	if err != nil || len(left) != 0 {

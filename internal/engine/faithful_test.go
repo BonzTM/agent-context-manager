@@ -379,3 +379,52 @@ func TestAutomationNeverBecomesAUserRuleInTheWindow(t *testing.T) {
 		t.Errorf("automation text was kept as if the user had said it:\n%s", window)
 	}
 }
+
+func TestCompactionStopsCallingAFailingModel(t *testing.T) {
+	_, sq, conv := setup(t, testConfig())
+	appendMessages(t, sq, conv.ID, 60)
+	calls := 0
+	comp := engineOver(sq, modelSummarizer(func(string) (string, error) {
+		calls++
+		return "", errors.New("quota exceeded")
+	}), testConfig(), t.TempDir())
+	res, err := comp.ArchiveToFreshTail(t.Context(), conv.ID)
+	if err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if calls != 3 || res.Leaves < 10 || res.FallbackCount < res.Leaves || !strings.Contains(res.FallbackReason, "quota exceeded") {
+		t.Fatalf("calls = %d result = %+v, want 3 calls and every node built", calls, res)
+	}
+}
+
+func TestDamagedWindowIsCompactedAndStoredRepaired(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "acm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err = db.MigrateUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sq := store.NewSQLite(db, testutil.NewFakeClock(time.Unix(0, 0)))
+	conv, err := sq.EnsureConversation(t.Context(), core.ConversationInput{Agent: core.AgentClaude, SessionID: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comp := engineOver(sq, summarize.Deterministic{}, testConfig(), t.TempDir())
+	appendMessages(t, sq, conv.ID, 12)
+	stored, err := sq.ListMessages(t.Context(), conv.ID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ordinal, index := range []int{0, 1, 1, 2, 3, 3} {
+		if _, err = db.SQL().ExecContext(t.Context(), "INSERT INTO context_items (conversation_id, ordinal, item_type, ref_id) VALUES (?, ?, 'message', ?)",
+			conv.ID, ordinal, stored[index].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = comp.ArchiveToFreshTail(t.Context(), conv.ID); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	assertEveryMessageOnce(t, comp, sq, conv.ID, "")
+}

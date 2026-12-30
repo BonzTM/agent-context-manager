@@ -75,6 +75,7 @@ func TestPruneStatusTreatsRecentExpansionAsUse(t *testing.T) {
 		{"never expanded", core.PruneCandidate{UnexpandedSummary: 9}, pruneOptions{}, pruneEligible},
 		{"force ignores expansion", recent, pruneOptions{force: true}, pruneEligible},
 		{"force keeps pins", pinned, pruneOptions{force: true}, prunePinned},
+		{"in use, all summaries must be expanded", recent, pruneOptions{requireExpanded: true}, pruneInUse},
 		{"former rule", stale, pruneOptions{requireExpanded: true}, pruneUnexpanded},
 	} {
 		if got := pruneStatus(test.candidate, test.options, before); got != test.want {
