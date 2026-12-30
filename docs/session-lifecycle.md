@@ -28,6 +28,10 @@ search entries, and offloaded files of every eligible conversation. `acm grep`,
 the messages and summaries. The backup does not contain the offloaded files, but it
 contains the full text they were written from.
 
+`acm prune` and `acm rehome` delete an offloaded file only when it is a regular file
+at exactly `files/<conversation-id>/<message-id>.txt` beside the database. They
+leave any other recorded file alone and count it as `kept_files` in the output.
+
 `acm prune` is dry-run by default and selects conversations inactive for 30 days:
 
 ```sh

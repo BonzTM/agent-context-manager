@@ -80,8 +80,8 @@ func runRehome(cmd *cobra.Command, plan rehomePlan, apply, keepSource bool) erro
 			return fmt.Errorf("rehome: stopped; every conversation is still complete in at least one database, so run the command again: %w", mErr)
 		}
 		left += result.Conflicts + result.ChangedInPlay
-		fmt.Fprintf(out, "done from=%q to=%q copied=%d merged=%d messages=%d files=%d removed=%d conflicts=%d changed=%d\n",
-			move.origin, move.root, result.Copied, result.Merged, result.Messages, result.Files, result.Removed, result.Conflicts, result.ChangedInPlay)
+		fmt.Fprintf(out, "done from=%q to=%q copied=%d merged=%d messages=%d files=%d kept_files=%d removed=%d conflicts=%d changed=%d\n",
+			move.origin, move.root, result.Copied, result.Merged, result.Messages, result.Files, result.FilesKept, result.Removed, result.Conflicts, result.ChangedInPlay)
 	}
 	if left > 0 {
 		return fmt.Errorf("rehome: %d conversation(s) stay in the source; repeat the command for changed ones, conflicts need a manual decision", left)

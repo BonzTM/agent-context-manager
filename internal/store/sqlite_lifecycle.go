@@ -119,8 +119,8 @@ func (s *SQLite) ListConversationSummaries(ctx context.Context, conversationID s
 	return scanSummaries(rows)
 }
 
-// DeleteConversations removes a bounded batch atomically and returns offload
-// paths for post-commit filesystem cleanup. A conversation that has been pinned,
+// DeleteConversations removes a bounded batch atomically and returns the
+// offloads for post-commit filesystem cleanup. A conversation that has been pinned,
 // or has received a message at or after inactiveBefore, is left alone: the plan
 // and the backup were made before that change.
 func (s *SQLite) DeleteConversations(ctx context.Context, ids []string, inactiveBefore time.Time) (result core.DeleteConversationsResult, err error) {
@@ -140,11 +140,11 @@ func (s *SQLite) DeleteConversations(ctx context.Context, ids []string, inactive
 		if !eligible {
 			continue
 		}
-		paths, deleted, dErr := deleteConversationRows(ctx, tx, id)
+		offloads, deleted, dErr := deleteConversationRows(ctx, tx, id)
 		if dErr != nil {
 			return result, dErr
 		}
-		result.OffloadPaths = append(result.OffloadPaths, paths...)
+		result.Offloads = append(result.Offloads, offloads...)
 		result.Deleted += deleted
 	}
 	if err = tx.Commit(); err != nil {
@@ -165,8 +165,8 @@ SELECT EXISTS (SELECT 1 FROM conversations c WHERE c.id = ? AND c.updated_at < ?
 	return eligible, nil
 }
 
-func deleteConversationRows(ctx context.Context, tx *sql.Tx, id string) ([]string, int, error) {
-	paths, err := selectOffloadPaths(ctx, tx, id)
+func deleteConversationRows(ctx context.Context, tx *sql.Tx, id string) ([]core.Offload, int, error) {
+	offloads, err := selectOffloads(ctx, tx, id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -191,27 +191,7 @@ func deleteConversationRows(ctx context.Context, tx *sql.Tx, id string) ([]strin
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: count deleted conversation: %w", err)
 	}
-	return paths, int(count), nil
-}
-
-func selectOffloadPaths(ctx context.Context, tx *sql.Tx, conversationID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT storage_uri FROM large_files WHERE conversation_id = ?", conversationID)
-	if err != nil {
-		return nil, fmt.Errorf("store: list deleted offloads: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var paths []string
-	for rows.Next() {
-		var path string
-		if err := rows.Scan(&path); err != nil {
-			return nil, fmt.Errorf("store: scan deleted offload: %w", err)
-		}
-		paths = append(paths, path)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate deleted offloads: %w", err)
-	}
-	return paths, nil
+	return offloads, int(count), nil
 }
 
 func wrapLifecycleError(err error, operation string) error {

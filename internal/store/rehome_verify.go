@@ -46,12 +46,12 @@ func (r *rehomer) verify(ctx context.Context, tx *sql.Tx, id string) error {
 }
 
 type offloadedFile struct {
-	id, uri, content string
-	hasContent       bool
+	id, message, uri, content string
+	hasContent                bool
 }
 
 func listOffloads(ctx context.Context, tx *sql.Tx, id string) ([]offloadedFile, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.storage_uri, m.content
+	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.message_id, f.storage_uri, m.content
 FROM main.large_files f LEFT JOIN main.messages m ON m.id = f.message_id WHERE f.conversation_id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("store: list offloaded files: %w", err)
@@ -61,7 +61,7 @@ FROM main.large_files f LEFT JOIN main.messages m ON m.id = f.message_id WHERE f
 	for rows.Next() {
 		var file offloadedFile
 		var content sql.NullString
-		if err := rows.Scan(&file.id, &file.uri, &content); err != nil {
+		if err := rows.Scan(&file.id, &file.message, &file.uri, &content); err != nil {
 			return nil, fmt.Errorf("store: scan offloaded file: %w", err)
 		}
 		file.content, file.hasContent = content.String, content.Valid
@@ -84,6 +84,9 @@ func (r *rehomer) copyFiles(ctx context.Context, tx *sql.Tx, id string) (int, er
 	for _, file := range files {
 		// Base keeps a stored value from naming a place outside the directory.
 		destination := filepath.Join(r.filesDir, filepath.Base(id), filepath.Base(file.uri))
+		if messageIDShape.MatchString(file.message) {
+			destination = offloadPath(r.filesDir, filepath.Base(id), file.message)
+		}
 		if err := placeOffload(file, destination); err != nil {
 			return 0, err
 		}
@@ -178,24 +181,4 @@ func fileHash(path string) (string, error) {
 		return "", fmt.Errorf("store: hash offloaded file: %w", err)
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-// removeOffloadedFiles deletes relocated files that are inside the source's own
-// files directory, then each conversation directory that became empty.
-func removeOffloadedFiles(root string, paths []string) error {
-	for _, path := range paths {
-		relative, err := filepath.Rel(root, path)
-		if err != nil || !filepath.IsLocal(relative) {
-			continue
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("store: remove relocated file: %w", err)
-		}
-		if entries, err := os.ReadDir(filepath.Dir(path)); err == nil && len(entries) == 0 {
-			if err := os.Remove(filepath.Dir(path)); err != nil {
-				return fmt.Errorf("store: remove empty offload directory: %w", err)
-			}
-		}
-	}
-	return nil
 }

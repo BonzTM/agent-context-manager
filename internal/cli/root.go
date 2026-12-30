@@ -12,7 +12,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -194,7 +193,7 @@ func (a *app) newCompactor(sq *store.SQLite, cfg engine.Config, summarizer core.
 	if summarizer == nil {
 		summarizer = summarize.Deterministic{}
 	}
-	filesDir := filepath.Join(filepath.Dir(a.cfg.DBPath), "files")
+	filesDir := store.OffloadDir(a.cfg.DBPath)
 	return engine.New(sq, summarizer, tokens.Heuristic{}, a.clock, cfg, filesDir, a.logger)
 }
 
