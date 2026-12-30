@@ -71,7 +71,7 @@ func runPrune(cmd *cobra.Command, a *app, options pruneOptions) error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	before := clock.Now().Add(-options.olderThan)
+	before := a.clock.Now().Add(-options.olderThan)
 	candidates, err := sq.ListPruneCandidates(ctx, before, options.limit)
 	if err != nil {
 		return err
@@ -90,7 +90,7 @@ func runPrune(cmd *cobra.Command, a *app, options pruneOptions) error {
 func applyPrune(cmd *cobra.Command, a *app, sq *store.SQLite, db *store.DB, eligible []core.PruneCandidate, backupPath string, before time.Time) error {
 	ctx := cmd.Context()
 	if backupPath == "" {
-		stamp := clock.Now().UTC().Format("20060102-150405.000000000")
+		stamp := a.clock.Now().UTC().Format("20060102-150405.000000000")
 		backupPath = filepath.Join(filepath.Dir(a.cfg.DBPath), "backups", "pre-prune-"+stamp+".db")
 	}
 	if err := backupDatabase(ctx, db, backupPath); err != nil {
