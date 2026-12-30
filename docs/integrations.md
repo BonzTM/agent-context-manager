@@ -336,7 +336,7 @@ in that directory:
 - **Guidance.** The `context` hook adds a drill-down hint to the system prompt,
   and the `compaction` hook adds notes for OpenCode's summarizer. After the
   compaction, the plan carries a
-  [recovery block](#recovery-after-a-host-compaction) once.
+  [recovery block](#recovery-after-a-host-compaction) until the plugin confirms it.
 
 Generated context is marked with an `acmContext` metadata field and a reserved
 `[Archived by acm:`, `<acm-recall>` or `<acm-recovery>` prefix. Both the plugin and the capture

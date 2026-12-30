@@ -124,13 +124,15 @@ acm --db sub/.acm/acm.db rehome --apply         # import a subdirectory's databa
 - **Verification.** `acm` commits the copy to disk, compares every row and the
   SHA-256 hash of every offloaded file, and then deletes the source rows. You
   can interrupt the command and run it again.
-- **Sessions in both databases.** Messages are merged in capture order, and
-  equal messages collapse. The active window keeps the widest summaries and
+- **Sessions in both databases.** Messages are merged by the time at which
+  they occurred, and equal messages collapse. Neither database's own order changes. The active window keeps the widest summaries and
   every message that they do not cover. If one message has different content in
   the two databases, the conversation stays in both, and the command fails.
 - **Paths in summaries.** Offloaded files move, and `acm describe <file-id>`
   shows the new path. Summary text is not rewritten, so it can name the old one.
 - **Privacy.** Moved text is not filtered again by the target's policy.
+- **Other files.** `acm` deletes a source file only if it is its own offloaded file.
+  `kept_files` counts the recorded files that it leaves in place.
 
 The command leaves empty source databases in place. Their free pages still hold the
 old text, and moved offloaded files are deleted without being overwritten. Run
@@ -254,6 +256,7 @@ result, and [Integrations](integrations.md#automatic-recall) for each host.
 The LLM summarizers reuse the host agent's existing authentication; `acm` stores
 no credentials of its own. Any failure (binary missing, authentication, rate
 limit) falls back to the deterministic summarizer, so compaction always succeeds.
+After three failures in a row, the model is not called again in that run.
 The command reports the number of fallbacks and the first reason. Existing
 summaries change only with `--upgrade`.
 Every headless model call has a 120-second deadline. On Unix the entire process

@@ -192,9 +192,9 @@ deterministic nodes first. `acm compact --upgrade` regenerates existing nodes fr
 their original messages. The ID, coverage, and edges stay. The text, provenance,
 and search entry change in one transaction. Only a strictly higher quality replaces
 a node, so a deterministic summary never replaces a model summary. A node of
-unknown origin is replaced only by a model. That includes nodes that acm 1.4 or earlier
-made with its truncation fallback, because their text has no fixed header. A failed call leaves the node as it
-was. One run tries a limited number of nodes, stops after three consecutive
+unknown origin is replaced only by a model. Before an offline upgrade, acm compares such
+a node with its sources. If the text is an exact copy of their start, acm 1.4 or earlier
+made it by truncation, and it gets rank 1. A failed call leaves the node as it was. One run tries a limited number of nodes, stops after three consecutive
 failures, and can be repeated until nothing remains.
 
 ### Nested agent calls
@@ -300,7 +300,7 @@ same bounded feedback/retry path as processor errors.
 | `conversation_pins` | Conversations that `acm prune` never deletes |
 | `summary_expansions` | When each summary was last expanded, which `acm prune` counts as use |
 | `host_compactions` | One row for each compaction that a host ran, with its redacted summary |
-| `recall_injections` | Which stored items a recovery block quoted |
+| `recall_injections` | Which stored items recall or a recovery block showed, per compaction |
 | `meta` | State of the storage upgrade |
 
 Schema is managed with embedded, ordered migrations applied automatically when the

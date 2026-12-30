@@ -47,8 +47,8 @@ each project.
   short verbatim block about the work in progress. Antigravity has no such event.
 - **On-demand recovery.** `acm expand`, `acm grep` and `acm describe` return the
   original text through the shell tool of the agent.
-- **Automatic recall.** Each prompt can receive related earlier messages and
-  summaries. [Recall evaluation](docs/recall-evaluation.md) has the measured results.
+- **Automatic recall.** A prompt can receive at most 3 earlier statements that the
+  agent does not have. Often it receives none. [Recall evaluation](docs/recall-evaluation.md) has the measured results.
 - **Large-file offload.** Oversized content moves to disk. A typed digest (JSON, CSV,
   SQL, code) takes its place in the context.
 - **Batch processing outside the context.** `acm map` processes a large JSONL file

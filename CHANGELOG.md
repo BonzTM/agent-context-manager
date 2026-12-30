@@ -16,8 +16,9 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
   Codex and Antigravity advance this upgrade too, so a small database can switch
   without the command. Update every installed copy of acm first.
 - **Prune.** `acm prune --apply` deletes unpinned conversations that were inactive
-  for `--older-than`, also when a summary was never expanded. Use
-  `--require-expanded` for the earlier rule.
+  for `--older-than`, also when a summary was never expanded. Recent use, such as
+  `acm expand`, keeps a conversation. `--require-expanded` keeps also every
+  conversation with a never-expanded summary, as in 1.4.
 - **Database location.** All linked worktrees of a git repository use the database
   of the main checkout. `acm` no longer looks above a repository, and outside git it
   does not use `~/.acm/` for a directory below `$HOME`. A hook uses the directory in
@@ -33,8 +34,9 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
 - `acm scrub` finds and removes secrets that are already stored. It is a dry run
   without `--apply` and prints counts, never values. It covers messages, summaries,
   titles, search indexes and offloaded files, and erases the old bytes from the
-  database and its write-ahead log. It continues after an interruption, and refuses
-  to run after a recent capture unless you pass `--allow-active`.
+  database and its write-ahead log. You can repeat an interrupted run. It refuses to
+  run after a recent capture unless you pass `--allow-active`, and fails when other
+  processes keep storing messages. It never changes a file that acm did not write.
 - `acm rehome` moves conversations into the database of their own project. It repairs
   databases that pooled several projects or were stranded in worktrees, infers the
   project of a deleted directory, and accepts `--map` for the rest. It is a dry run
@@ -56,7 +58,8 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
   `acm init <agent> --global` again to add them, and trust them in Codex with
   `/hooks`.
 - User messages carry an origin: `human`, `automation` or `unknown`. Scheduled tasks
-  and background reports are labeled apart from typed prompts in summaries.
+  and background reports are named `automation` in summaries, recall, `acm grep` and
+  `acm describe`.
 - Messages of a subagent carry its ID on Claude Code and Codex.
 - `acm backfill` reads Claude Code and Antigravity transcripts in addition to Codex.
   `--agent` selects one host.
@@ -79,12 +82,15 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
 - `acm map` does not resume a state file with unknown or duplicate members.
 - Turns are stored in the order in which they happened. Claude Code, Codex and
   Antigravity transcripts are read incrementally at every prompt, tool and stop
-  hook, so assistant text precedes the tool call that follows it.
+  hook, so assistant text precedes the tool call that follows it. One hook reads for
+  at most about 3 seconds, and the next hooks continue a long transcript.
 - The offline summarizer selects verbatim statements, labels who said them, and
-  keeps user rules and open questions first. Condensed summaries are built from the
+  keeps user rules and open questions first. A prohibition keeps its list, and an
+  answer keeps its question. Condensed summaries are built from the
   original messages and not from other summaries.
 - A summary records what produced it. `acm compact` reports how often a model
-  summary fell back to the offline summarizer, and why.
+  summary fell back to the offline summarizer, and why. After three failures in a row
+  it stops calling the model and finishes offline.
 - Nested `claude` and `codex` calls run without your hooks, your configuration or a
   saved session. Prompts go to standard input and not into the process list.
 - A Claude Code session with a window below 200,000 tokens is compacted earlier.
@@ -104,6 +110,14 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
 - `acm` opens existing databases on Windows, and `acm doctor` no longer reports file
   modes there.
 - Parallel hooks that open a new or not yet migrated database no longer fail.
+- OpenCode sessions without a summary receive their context plan. In 1.4.0 the plugin
+  rejected the plan, so such a session got no automatic recall.
+- The summary that OpenCode shows to its model as a user message is no longer stored as
+  a prompt. Copies that 1.4.0 stored are not recalled.
+- A damaged context window, which lists a message twice or lists one that a summary
+  covers, repairs itself in the next compaction pass.
+- `acm prune` deletes only offloaded files that acm wrote. It reports other recorded
+  files as `kept_files`.
 - A message that arrives while its span is summarized stays visible in the window.
 - A failing hook no longer shows an error in the host.
 
@@ -112,15 +126,18 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
 - Redaction works inside escaped and nested JSON. Earlier versions stored a secret in
   a tool call such as `{\"password\": \"...\"}` unredacted. **Run `acm scrub` on
   existing databases, and rotate every credential that was stored.**
-- Redaction covers more formats: GitLab, npm, Google, Slack, Vault, Ceph, Stripe,
-  SendGrid, DigitalOcean, Hugging Face, PyPI, Docker, Tailscale and age keys,
-  passwords in URLs, `Authorization` and cookie headers, credentials in command-line
-  flags, and `.netrc` entries.
+- Redaction covers the token formats of about 50 more products, passwords in URLs,
+  `Authorization` and cookie headers, credentials in command arguments, YAML blocks,
+  kubeconfig keys, Kubernetes Secrets, and `.netrc` and `.pgpass` entries. See
+  [Security and privacy](docs/security-and-privacy.md#project-policy).
 - Conversation titles, tool names, and session and event IDs are redacted.
 - A message with many secrets is redacted and stored. Earlier versions rejected the
   complete capture.
 - The release workflow publishes archives only after the full gate passes for the
   tagged commit. All CI actions are pinned by commit.
+- Release archives are reproducible from the commit, and a published asset is never
+  replaced.
+- CI replays OpenCode events through the plugin with Bun, and fails without it.
 
 ## [1.4.0] - 2026-12-20
 
