@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bonztm/agent-context-manager/internal/agents"
+	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/store"
 )
 
@@ -64,6 +66,13 @@ func describeMessage(ctx context.Context, out io.Writer, sq *store.SQLite, id st
 	fmt.Fprintf(out, "conversation: %s\n", msg.ConversationID)
 	fmt.Fprintf(out, "seq:          %d\n", msg.Seq)
 	fmt.Fprintf(out, "role:         %s\n", msg.Role)
+	if msg.Role == core.RoleUser {
+		origin := string(msg.Origin)
+		if speaker := agents.Speaker(msg); speaker != string(msg.Role) {
+			origin = speaker
+		}
+		fmt.Fprintf(out, "origin:       %s\n", origin)
+	}
 	fmt.Fprintf(out, "tokens:       %d\n", msg.TokenCount)
 	fmt.Fprintf(out, "created:      %s\n", msg.CreatedAt.Format(time.RFC3339))
 	if msg.ToolName != "" {

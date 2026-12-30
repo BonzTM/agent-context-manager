@@ -79,6 +79,7 @@ func TestPolicyAlwaysExcludesSyntheticContext(t *testing.T) {
 	for _, content := range []string{
 		"[Archived by acm: older message elided]",
 		"<acm-recall>\nprior context\n</acm-recall>",
+		"<conversation-checkpoint>\nThe following is a summary",
 	} {
 		request := core.IngestRequest{Agent: core.AgentOpenCode, SessionID: "session", Messages: []core.IngestMessage{{Role: core.RoleUser, Content: content}}}
 		filtered, decision, applyErr := policy.Apply(request)

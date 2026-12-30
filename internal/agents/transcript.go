@@ -28,9 +28,6 @@ const (
 	// transcriptFingerprintBytes is how much text before a cursor identifies the
 	// file it belongs to.
 	transcriptFingerprintBytes = 4096
-	// TranscriptBatchBytes is how much transcript one read consumes before its
-	// messages and cursor are stored.
-	TranscriptBatchBytes = 32 * 1024 * 1024
 )
 
 // TranscriptReport describes reconciliation work without exposing transcript

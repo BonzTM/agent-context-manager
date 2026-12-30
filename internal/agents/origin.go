@@ -32,8 +32,33 @@ func promptOrigin(agent core.Agent, prompt string) core.Origin {
 	return core.OriginUnknown
 }
 
-// claudeOrigin maps the origin.kind and promptSource of a transcript user entry.
-func claudeOrigin(kind, source string) core.Origin {
+// openCodeCheckpoint opens the summary that OpenCode shows its model as a user
+// message after a compaction.
+const openCodeCheckpoint = "<conversation-checkpoint>"
+
+func isCheckpoint(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), openCodeCheckpoint)
+}
+
+// Speaker names who said a message: its role, or "automation" for a user-role
+// message that no person wrote. Rows from before acm 1.5 have no origin, so the
+// text decides too.
+func Speaker(message core.Message) string {
+	if message.Role == core.RoleUser && isAutomation(message.Origin, message.Content) {
+		return string(core.OriginAutomation)
+	}
+	return string(message.Role)
+}
+
+func isAutomation(origin core.Origin, text string) bool {
+	return origin == core.OriginAutomation || isCheckpoint(text) || promptOrigin(core.AgentClaude, text) == core.OriginAutomation
+}
+
+// claudeOrigin maps the origin.kind, turnOrigin and promptSource of a transcript
+// user entry, the most specific first. No documentation defines them; the values
+// were observed in transcripts. The source "sdk" proves nothing: the desktop app
+// sends typed prompts with it, and a script can run `claude -p`.
+func claudeOrigin(kind, turnOrigin, source string) core.Origin {
 	switch kind {
 	case "human":
 		return core.OriginHuman
@@ -41,8 +66,14 @@ func claudeOrigin(kind, source string) core.Origin {
 	default:
 		return core.OriginAutomation
 	}
+	switch turnOrigin {
+	case "human":
+		return core.OriginHuman
+	case "host_synthetic", "auto_continuation", "scheduled", "task_notification", "peer", "system":
+		return core.OriginAutomation
+	}
 	switch source {
-	case "typed", "queued":
+	case "typed", "queued", "suggestion_accepted":
 		return core.OriginHuman
 	case "system":
 		return core.OriginAutomation

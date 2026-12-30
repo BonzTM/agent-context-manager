@@ -69,7 +69,7 @@ func (s *SQLite) PendingRecovery(ctx context.Context, conversationID string, com
 func (s *SQLite) ClaimRecovery(ctx context.Context, claim core.RecoveryClaim) (claimed bool, err error) {
 	err = s.inConversation(ctx, claim.ConversationID, func(tx *sql.Tx) error {
 		pending, ok, pErr := pendingRecovery(ctx, tx, claim.ConversationID, claim.CompletedOnly)
-		if pErr != nil || !ok {
+		if pErr != nil || !ok || (claim.Epoch != 0 && claim.Epoch != pending.Epoch) {
 			return pErr
 		}
 		if pending.Epoch == 0 {

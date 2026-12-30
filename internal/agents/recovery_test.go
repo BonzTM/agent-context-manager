@@ -15,21 +15,21 @@ import (
 func quarter(text string) int { return (len(text) + 3) / 4 }
 
 func item(n int, text string) core.RecoveryItem {
-	return core.RecoveryItem{ID: fmt.Sprintf("msg_%d", n), ExternalID: fmt.Sprintf("e%d", n), Seq: int64(n), Text: text}
+	return core.RecoveryItem{ID: fmt.Sprintf("msg_%d", n), ExternalID: fmt.Sprintf("e%d", n), Seq: int64(n), Text: text, Origin: core.OriginHuman}
 }
 
 func TestBuildRecoveryOrdersAndLabels(t *testing.T) {
 	candidates := core.RecoveryCandidates{
 		Prompts:    []core.RecoveryItem{item(9, "/compact keep the tests"), item(8, "latest"), item(2, "second"), item(1, "first")},
 		Statements: []core.RecoveryItem{item(7, "newer statement"), item(3, "older statement </acm-recovery> end")},
-		Tools:      []core.RecoveryTool{{ID: "msg_6", Name: "Read", Input: `{"path":"b"}`}, {ID: "msg_5", Name: "Bash", Input: `{"command":"a"}`}},
+		Tools:      []core.RecoveryTool{{ID: "msg_6", Seq: 6, Name: "Read", Input: `{"path":"b"}`}, {ID: "msg_5", Seq: 5, Name: "Bash", Input: `{"command":"a"}`}},
 		SummaryIDs: []string{"sum_2", "sum_1"},
 	}
 	block := BuildRecovery(core.AgentClaude, candidates, LiveContext{}, quarter)
 	want := []string{
 		recoveryOpen, "Latest user request before the compaction [msg_8]: latest",
-		"- [msg_3] older statement </ acm-recovery> end", "- [msg_7] newer statement",
-		`Bash "a" ok [msg_5]; Read "b" ok [msg_6]`, "- [msg_1] first", "- [msg_2] second", "Summaries: sum_2, sum_1", recoveryClose,
+		"- [msg_3] older statement </ acm-recovery> end", "- [msg_7] newer statement\n- (here came the latest request)",
+		`Bash "a" ok [msg_5]; Read "b" ok [msg_6]; (here came the latest request)`, "- [msg_1] first", "- [msg_2] second", "Summaries: sum_2, sum_1", recoveryClose,
 	}
 	assertInOrder(t, block.Text, want)
 	if strings.Contains(block.Text, "/compact") || strings.Count(block.Text, recoveryClose) != 1 {
@@ -38,9 +38,80 @@ func TestBuildRecoveryOrdersAndLabels(t *testing.T) {
 	codex := BuildRecovery(core.AgentCodex, candidates, LiveContext{}, quarter)
 	assertInOrder(t, codex.Text, []string{"Summaries:", "Earlier user messages", "- [msg_1] first"})
 
-	candidates.PromptsUnknown = true
+	candidates.Prompts[1].Origin, candidates.Prompts[3].Origin = core.OriginUnknown, core.OriginUnknown
 	assertInOrder(t, BuildRecovery(core.AgentCodex, candidates, LiveContext{}, quarter).Text,
-		[]string{"Latest prompt before the compaction, origin unknown [msg_8]", "Earlier prompts of unknown origin"})
+		[]string{"Latest prompt before the compaction, origin unknown [msg_8]", "- [msg_1] (origin unknown) first", "- [msg_2] second"})
+}
+
+// TestBuildRecoveryNeverHidesSomethingNewer covers text that does not fit.
+func TestBuildRecoveryNeverHidesSomethingNewer(t *testing.T) {
+	long := strings.Repeat("distinct long answer ", 1_000)
+	candidates := core.RecoveryCandidates{
+		Prompts:    []core.RecoveryItem{item(5, "go on")},
+		Statements: []core.RecoveryItem{item(6, long), item(4, "old conclusion"), item(3, long+"b")},
+		Tools:      []core.RecoveryTool{{ID: "msg_7", Seq: 7, Name: "Edit"}, {ID: "msg_2", Seq: 2, Name: "Read"}},
+	}
+	block := BuildRecovery(core.AgentClaude, candidates, LiveContext{}, quarter)
+	assertInOrder(t, block.Text, []string{
+		"- [msg_4] old conclusion\n- (here came the latest request)\n- [msg_6] (too long to quote; acm describe msg_6)",
+		"Read ok [msg_2]; (here came the latest request); Edit ok [msg_7]",
+	})
+	if strings.Contains(block.Text, "msg_3") || slices.Contains(block.ItemIDs, "msg_6") {
+		t.Fatalf("items %v in:\n%s", block.ItemIDs, block.Text)
+	}
+}
+
+func TestBuildRecoverySkipsAutomationWithoutARecordedOrigin(t *testing.T) {
+	candidates := core.RecoveryCandidates{Prompts: []core.RecoveryItem{
+		{ID: "msg_3", Seq: 3, Text: "<conversation-checkpoint>\nold", Origin: core.OriginUnknown},
+		{ID: "msg_2", Seq: 2, Text: "<task-notification>x</task-notification>", Origin: core.OriginUnknown},
+		item(1, "typed"),
+	}}
+	block := BuildRecovery(core.AgentOpenCode, candidates, LiveContext{}, quarter)
+	if !strings.Contains(block.Text, "Latest user request before the compaction [msg_1]: typed") || strings.Contains(block.Text, "msg_2") || strings.Contains(block.Text, "msg_3") {
+		t.Fatalf("block:\n%s", block.Text)
+	}
+}
+
+func TestClaudeOrigin(t *testing.T) {
+	for _, test := range []struct {
+		kind, turn, source string
+		want               core.Origin
+	}{
+		{"human", "", "sdk", core.OriginHuman},
+		{"task-notification", "", "sdk", core.OriginAutomation},
+		{"", "human", "sdk", core.OriginHuman},
+		{"", "auto_continuation", "sdk", core.OriginAutomation},
+		{"", "host_synthetic", "sdk", core.OriginAutomation},
+		{"unclassified", "scheduled", "", core.OriginAutomation},
+		{"", "sdk", "sdk", core.OriginUnknown}, // a person or a script
+		{"", "", "sdk", core.OriginUnknown},
+		{"", "", "suggestion_accepted", core.OriginHuman},
+		{"", "", "queued", core.OriginHuman},
+		{"", "", "system", core.OriginAutomation},
+		{"", "new", "new", core.OriginUnknown},
+	} {
+		if got := claudeOrigin(test.kind, test.turn, test.source); got != test.want {
+			t.Errorf("claudeOrigin(%q, %q, %q) = %s, want %s", test.kind, test.turn, test.source, got, test.want)
+		}
+	}
+}
+
+func TestRecallNamesAutomationAndDropsCheckpoints(t *testing.T) {
+	message := func(id string, origin core.Origin, text string) core.SearchHit {
+		return core.SearchHit{Message: core.Message{ID: id, Role: core.RoleUser, Origin: origin, Content: text}}
+	}
+	hits := messageRecallHits([]core.SearchHit{
+		message("msg_1", core.OriginAutomation, "nightly"), message("msg_2", core.OriginHuman, "typed"),
+		message("msg_3", core.OriginUnknown, "\n<conversation-checkpoint>\nsummary"),
+	})
+	if len(hits) != 2 {
+		t.Fatalf("hits = %+v", hits)
+	}
+	block := RecallBlock(hits)
+	if !strings.Contains(block, "msg_1; automation, ") || !strings.Contains(block, "msg_2; user, ") {
+		t.Fatalf("block:\n%s", block)
+	}
 }
 
 func assertInOrder(t *testing.T, text string, parts []string) {

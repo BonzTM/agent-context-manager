@@ -96,6 +96,7 @@ type claudeLine struct {
 	Timestamp    string          `json:"timestamp"`
 	PromptID     string          `json:"promptId"`
 	PromptSource string          `json:"promptSource"`
+	TurnOrigin   string          `json:"turnOrigin"`
 	Origin       json.RawMessage `json:"origin"`
 	IsSidechain  bool            `json:"isSidechain"`
 	AgentID      string          `json:"agentId"`
@@ -150,7 +151,7 @@ func (p *transcriptParser) claudePrompt(line claudeLine) transcriptEntry {
 	if len(line.Origin) > 0 && json.Unmarshal(line.Origin, &origin) != nil {
 		origin.Kind = ""
 	}
-	return originHint(line.PromptID, line.Message.Content.text, claudeOrigin(origin.Kind, line.PromptSource), parseHostTime(line.Timestamp))
+	return originHint(line.PromptID, line.Message.Content.text, claudeOrigin(origin.Kind, line.TurnOrigin, line.PromptSource), parseHostTime(line.Timestamp))
 }
 
 type codexLine struct {

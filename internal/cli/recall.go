@@ -7,6 +7,7 @@ import (
 	"github.com/bonztm/agent-context-manager/internal/agents"
 	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/engine"
+	opencodectx "github.com/bonztm/agent-context-manager/internal/opencode"
 	"github.com/bonztm/agent-context-manager/internal/privacy"
 	"github.com/bonztm/agent-context-manager/internal/store"
 )
@@ -66,7 +67,7 @@ func (a *app) claimRecall(ctx context.Context, sq *store.SQLite, request agents.
 
 // recallForOpenCode returns the block for one request. It records nothing, because
 // OpenCode does not keep the edits of a request.
-func (a *app) recallForOpenCode(ctx context.Context, sq *store.SQLite, input openCodeContextInput, window []engine.RenderedItem) (string, error) {
+func (a *app) recallForOpenCode(ctx context.Context, sq *store.SQLite, input openCodeContextInput, window []engine.RenderedItem, plan opencodectx.Plan) (string, error) {
 	request, active, err := a.recallRequest(ctx, sq, core.AgentOpenCode, input.SessionID, input.Prompt, agents.MaxRecallItems)
 	if err != nil || !active {
 		return "", err
@@ -76,6 +77,12 @@ func (a *app) recallForOpenCode(ctx context.Context, sq *store.SQLite, input ope
 		if item.Type == core.ContextMessage {
 			request.Live.MessageIDs[item.RefID] = true
 		}
+	}
+	if plan.RecoveryReceipt != nil {
+		// The same request shows this recovery, which is not confirmed yet.
+		request.State.Compaction.RecoveredAt = a.clock.Now()
+		request.State.Injected = slices.Concat(request.State.Injected, plan.RecoveryReceipt.ItemIDs)
+		request.Live.Texts = append(request.Live.Texts, plan.RecoveryText)
 	}
 	hits, err := agents.AutomaticRecall(ctx, sq, request)
 	return agents.RecallBlock(hits), err

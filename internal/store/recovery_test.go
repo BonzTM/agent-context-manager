@@ -147,6 +147,9 @@ func TestHostCompactionAbandonedAndLateReports(t *testing.T) {
 	if got := f.compactions(t); !slices.Equal(got, []string{"auto|0||0|0", "auto|0|late|1|0"}) {
 		t.Fatalf("rows = %v", got)
 	}
+	if claimed, err := f.ClaimRecovery(t.Context(), core.RecoveryClaim{ConversationID: f.id, Epoch: 1, CompletedOnly: true}); err != nil || claimed {
+		t.Fatalf("a claim for another compaction = %t, %v", claimed, err)
+	}
 	if !f.claim(t, true) || f.claim(t, true) {
 		t.Fatal("a finished compaction must be recovered exactly once")
 	}
@@ -173,18 +176,19 @@ func TestRecoveryCandidatesChooseMainAgentAndHumanPrompts(t *testing.T) {
 	user("scheduled", core.OriginAutomation)
 	got, err := f.RecoveryCandidates(t.Context(), f.id, 0)
 	must(t, err)
-	if !got.PromptsUnknown || len(got.Prompts) != 1 || got.Prompts[0].Text != "unknown one" {
+	if len(got.Prompts) != 1 || got.Prompts[0].Origin != core.OriginUnknown || got.Prompts[0].Text != "unknown one" {
 		t.Fatalf("prompts without a human = %+v", got.Prompts)
 	}
 	user("typed", core.OriginHuman)
+	user("newer, origin not known", core.OriginUnknown)
 	boundary := f.add(t, core.MessageInput{Role: core.RoleAssistant, Content: "mine"})
 	f.add(t, core.MessageInput{Role: core.RoleAssistant, Content: "sub", AgentID: "a"})
 	f.add(t, core.MessageInput{Role: core.RoleTool, ToolName: "Bash", Content: "[tool Bash]\ninput: {\"command\":\"ls\"}\noutput: {\"error\":\"no\"}"})
 	user(strings.Repeat("é", 50_000), core.OriginHuman)
 	got, err = f.RecoveryCandidates(t.Context(), f.id, 0)
 	must(t, err)
-	if got.PromptsUnknown || len(got.Prompts) != 2 || len([]rune(got.Prompts[0].Text)) != 20_001 || got.Prompts[1].Text != "typed" {
-		t.Fatalf("human prompts = %d", len(got.Prompts))
+	if len(got.Prompts) != 4 || len([]rune(got.Prompts[0].Text)) != 20_001 || got.Prompts[1].Origin != core.OriginUnknown || got.Prompts[2].Text != "typed" {
+		t.Fatalf("a newer prompt of unknown origin is hidden: %d prompts", len(got.Prompts))
 	}
 	if len(got.Statements) != 1 || got.Statements[0].Text != "mine" {
 		t.Fatalf("statements = %+v", got.Statements)
@@ -194,7 +198,7 @@ func TestRecoveryCandidatesChooseMainAgentAndHumanPrompts(t *testing.T) {
 	}
 	bounded, err := f.RecoveryCandidates(t.Context(), f.id, boundary.Seq)
 	must(t, err)
-	if len(bounded.Prompts) != 1 || len(bounded.Tools) != 0 {
+	if len(bounded.Prompts) != 3 || len(bounded.Tools) != 0 {
 		t.Fatalf("messages after the boundary were read: %+v", bounded)
 	}
 }

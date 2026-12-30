@@ -13,23 +13,23 @@ import (
 )
 
 // fakeAcm records each invocation as "<args>\t<stdin>" and answers
-// opencode-context with a fixed plan, whose recovery text appears once, and
+// opencode-context with a fixed plan, whose recovery text ends with its receipt, and
 // PreCompact with guidance. It fails when the plugin lets another
 // project's CLAUDE_PROJECT_DIR through or runs it outside the location.
 const fakeAcm = `#!/bin/sh
 if [ -n "$CLAUDE_PROJECT_DIR" ] || [ "$(basename "$PWD")" != project ]; then exit 3; fi
 input=$(cat)
 printf '%s\t%s\n' "$*" "$input" >> "$ACM_FAKE_LOG"
+case "$input" in *'"recovery_receipt":{"epoch":7}'*) : > "$ACM_FAKE_LOG.claimed"; exit 0 ;; esac
 if [ "$1" = "opencode-context" ]; then
-  if [ -e "$ACM_FAKE_LOG.claimed" ]; then sed 's/"recovery_text":"[^"]*",//' "$ACM_FAKE_PLAN"; else cat "$ACM_FAKE_PLAN"; fi
-  : > "$ACM_FAKE_LOG.claimed"
+  if [ -e "$ACM_FAKE_LOG.claimed" ]; then sed 's/"recovery_text":"[^"]*","recovery_receipt":{[^}]*},//' "$ACM_FAKE_PLAN"; else cat "$ACM_FAKE_PLAN"; fi
 fi
 case "$*" in *PreCompact) echo "Notes for the summary" ;; esac
 `
 
 const fakePlan = `{"version":1,"fresh_tail_messages":2,"fresh_message_ids":["msg_old_fresh:text:1"],` +
 	`"summary_refs":["sum_1"],"archive_placeholder":"[Archived by acm: sum_1]","summary_text":"summary of old turns",` +
-	`"recall_text":"<acm-recall>hit</acm-recall>","recovery_text":"<acm-recovery>was doing</acm-recovery>","resume_note":"[Archived by acm: resume note]"}`
+	`"recall_text":"<acm-recall>hit</acm-recall>","recovery_text":"<acm-recovery>was doing</acm-recovery>","recovery_receipt":{"epoch":7},"resume_note":"[Archived by acm: resume note]"}`
 
 type replayCall struct {
 	args  string
@@ -55,21 +55,32 @@ type replayOutput struct {
 // with a fake acm on PATH, returning the recorded acm calls and hook output.
 func runReplay(t *testing.T) ([]replayCall, replayOutput) {
 	t.Helper()
+	return runReplayWith(t, fakePlan)
+}
+
+func runReplayWith(t *testing.T, plan string) ([]replayCall, replayOutput) {
+	t.Helper()
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	writeTestFile(t, filepath.Join(bin, "acm"), fakeAcm, 0o755)
+	logPath, planPath := filepath.Join(tmp, "calls.log"), filepath.Join(tmp, "plan.json")
+	writeTestFile(t, planPath, plan, 0o644)
+	out := replay(t, tmp, bin, "ACM_FAKE_LOG="+logPath, "ACM_FAKE_PLAN="+planPath, "CLAUDE_PROJECT_DIR="+tmp)
+	return readCalls(t, logPath), out
+}
+
+// replay runs the harness with the acm in bin and the project tmp/project.
+func replay(t *testing.T, tmp, bin string, env ...string) replayOutput {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Skip("bun not on PATH; skipping OpenCode plugin replay")
 	}
-	tmp := t.TempDir()
-	bin, project := filepath.Join(tmp, "bin"), filepath.Join(tmp, "project")
-	for _, dir := range []string{bin, project} {
-		if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
-			t.Fatal(mkErr)
-		}
+	project, pluginPath := filepath.Join(tmp, "project"), filepath.Join(tmp, "server.ts")
+	if err = os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	pluginPath, logPath, planPath := filepath.Join(tmp, "server.ts"), filepath.Join(tmp, "calls.log"), filepath.Join(tmp, "plan.json")
-	writeTestFile(t, filepath.Join(bin, "acm"), fakeAcm, 0o755)
 	writeTestFile(t, pluginPath, opencodePluginSrc, 0o644)
-	writeTestFile(t, planPath, fakePlan, 0o644)
 	harness, err := filepath.Abs(filepath.Join("testdata", "opencode_replay.ts"))
 	if err != nil {
 		t.Fatal(err)
@@ -78,12 +89,10 @@ func runReplay(t *testing.T) ([]replayCall, replayOutput) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bun, harness, pluginPath, events, project)
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"ACM_FAKE_LOG="+logPath, "ACM_FAKE_PLAN="+planPath, "CLAUDE_PROJECT_DIR="+tmp)
+	cmd.Env = append(append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH")), env...)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("replay failed: %v\n%s", err, out)
@@ -92,11 +101,48 @@ func runReplay(t *testing.T) ([]replayCall, replayOutput) {
 	if err := json.Unmarshal(out, &result); err != nil {
 		t.Fatalf("decode replay output: %v\n%s", err, out)
 	}
-	return readCalls(t, logPath), result
+	return result
+}
+
+// TestOpencodePluginWorksWithTheRealBinary joins both sides of the protocol. The
+// session has no summary yet, which is when a plan has nothing to list.
+func TestOpencodePluginWorksWithTheRealBinary(t *testing.T) {
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Skip("bun not on PATH; skipping OpenCode plugin replay")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(bin, "acm"), "../../cmd/acm")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build acm: %v\n%s", err, out)
+	}
+	out := replay(t, tmp, bin, "HOME="+filepath.Join(tmp, "home"), "ACM_DB=", "CLAUDE_PROJECT_DIR=")
+	if fmt.Sprint(out.Recoveries) != "[1 1 0 0]" {
+		t.Fatalf("recovery parts per request = %v, want [1 1 0 0]", out.Recoveries)
+	}
+	anchor := out.Request.Messages[len(out.Request.Messages)-1].Content
+	text, ok := anchor[len(anchor)-1]["text"].(string)
+	if !ok || !strings.HasPrefix(text, "<acm-recovery>\n") || !strings.Contains(text, "echo acm-probe-ok") || strings.Contains(text, "background task finished") {
+		t.Fatalf("recovery part = %v", anchor)
+	}
+	if len(out.Compaction.System) != 1 {
+		t.Fatalf("guidance = %v", out.Compaction.System)
+	}
+}
+
+func TestOpencodePluginAcceptsNullLists(t *testing.T) {
+	_, out := runReplayWith(t, `{"version":1,"fresh_tail_messages":8,"fresh_message_ids":null,"summary_refs":null,"recall_text":"<acm-recall>hit</acm-recall>"}`)
+	anchor := out.Request.Messages[len(out.Request.Messages)-1].Content
+	if len(anchor) != 2 || anchor[1]["text"] != "<acm-recall>hit</acm-recall>" {
+		t.Fatalf("the plan was discarded: %v", anchor)
+	}
 }
 
 func writeTestFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {
 		t.Fatal(err)
 	}
@@ -160,10 +206,12 @@ func TestOpencodePluginCapturesV2Events(t *testing.T) {
 		// part already on the anchor is not part of the captured prompt.
 		{args: "ingest", role: "user", id: "msg_new", content: "new question"},
 		{args: "opencode-context"},
+		{args: "opencode-context"}, // the receipt
 		{args: "ingest", role: "user", id: "msg_new", content: "new question"},
 		{args: "opencode-context"},
 		{args: "ingest", role: "user", id: "msg_next", content: "next question"},
 		{args: "opencode-context"},
+		{args: "opencode-context"}, // a request that holds only OpenCode's checkpoint
 		{args: "hook --agent opencode --event PreCompact"},
 	}
 	if len(calls) != len(want) {
@@ -202,12 +250,15 @@ func TestOpencodePluginReportsCompactionAndRepeatsRecoveryForOneTurn(t *testing.
 	if completed["session_id"] != "ses_test" || completed["compact_summary"] != "host summary" || completed["trigger"] != "auto" {
 		t.Fatalf("PostCompact payload = %v", completed)
 	}
-	// Two requests of the turn that received it, then the next turn.
-	if fmt.Sprint(out.Recoveries) != "[1 1 0]" {
-		t.Fatalf("recovery parts per request = %v, want [1 1 0]", out.Recoveries)
+	// Two requests of the turn that received it, the next turn, a checkpoint.
+	if fmt.Sprint(out.Recoveries) != "[1 1 0 0]" {
+		t.Fatalf("recovery parts per request = %v, want [1 1 0 0]", out.Recoveries)
 	}
-	for _, call := range calls {
-		if call.args == "opencode-context" && !strings.Contains(call.input, `"live_message_ids":["msg_old","msg_old_fresh","msg_a1","call_1"`) {
+	if last := calls[len(calls)-2].input; !strings.Contains(last, `"prompt":""`) {
+		t.Fatalf("a checkpoint was used as the recall query: %s", last)
+	}
+	for _, call := range calls[:len(calls)-2] {
+		if call.args == "opencode-context" && !strings.Contains(call.input, "recovery_receipt") && !strings.Contains(call.input, `"live_message_ids":["msg_old","msg_old_fresh","msg_a1","call_1"`) {
 			t.Fatalf("plan request lacks the live messages: %s", call.input)
 		}
 	}

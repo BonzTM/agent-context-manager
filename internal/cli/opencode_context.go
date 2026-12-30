@@ -21,9 +21,13 @@ const maxOpenCodeContextInput = 1 << 20
 type openCodeContextInput struct {
 	SessionID string `json:"session_id"`
 	Prompt    string `json:"prompt"`
-	// LiveMessageIDs are the host IDs of the messages in the request. A plugin
-	// without recovery support does not send them.
+	// LiveMessageIDs are the host IDs of the messages in the request.
 	LiveMessageIDs []string `json:"live_message_ids"`
+	// ConfirmsRecovery says that the plugin returns the receipt of a recovery.
+	// Without it, no recovery is offered.
+	ConfirmsRecovery bool `json:"confirms_recovery"`
+	// RecoveryReceipt confirms a delivery. Such a request gets no plan.
+	RecoveryReceipt *opencodectx.RecoveryReceipt `json:"recovery_receipt"`
 }
 
 func newOpenCodeContextCmd(a *app) *cobra.Command {
@@ -34,12 +38,16 @@ func newOpenCodeContextCmd(a *app) *cobra.Command {
 		Long: "Reads {session_id,prompt} JSON on stdin and returns the versioned context\n" +
 			"plan consumed by ACM's embedded OpenCode plugin. The command archives context\n" +
 			"outside the protected fresh tail, assembles summary roots, and selects recall.\n" +
+			"With a recovery_receipt it records that a recovery reached the model instead.\n" +
 			"It is an integration protocol; interactive use is primarily for diagnostics.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			input, err := readOpenCodeContextInput(cmd.InOrStdin())
 			if err != nil {
 				return err
+			}
+			if input.RecoveryReceipt != nil {
+				return a.confirmOpenCodeRecovery(cmd.Context(), input)
 			}
 			plan, err := buildOpenCodeContextPlan(cmd.Context(), a, input)
 			if err != nil {
@@ -99,14 +107,13 @@ func buildOpenCodeContextPlan(ctx context.Context, a *app, input openCodeContext
 	if err != nil {
 		return plan, err
 	}
-	// After every step that can fail, because a claimed recovery is not offered again.
-	if mode == privacy.SessionCapture && len(input.LiveMessageIDs) > 0 {
-		if plan.RecoveryText, err = a.recoverOpenCode(ctx, sq, input); err != nil {
+	if mode == privacy.SessionCapture && input.ConfirmsRecovery {
+		if plan.RecoveryText, plan.RecoveryReceipt, err = a.recoverOpenCode(ctx, sq, input); err != nil {
 			a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recovery", err: err})
 		}
 	}
 	// After the recovery, so that both never quote the same message.
-	if plan.RecallText, err = a.recallForOpenCode(ctx, sq, input, items); err != nil {
+	if plan.RecallText, err = a.recallForOpenCode(ctx, sq, input, items, plan); err != nil {
 		a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recall", err: err})
 	}
 	return plan, nil

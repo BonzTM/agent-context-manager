@@ -10,10 +10,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bonztm/agent-context-manager/internal/agents"
 	"github.com/bonztm/agent-context-manager/internal/core"
+	opencodectx "github.com/bonztm/agent-context-manager/internal/opencode"
 	"github.com/bonztm/agent-context-manager/internal/store"
+	"github.com/bonztm/agent-context-manager/internal/testutil"
 	"github.com/bonztm/agent-context-manager/internal/tokens"
 )
 
@@ -190,13 +193,25 @@ func TestCodexRecovery(t *testing.T) {
 	}
 }
 
-func openCodePlan(t *testing.T, db string, live ...string) string {
+// openCodePlan asks for a plan as the plugin does.
+func openCodePlan(t *testing.T, db string, live ...string) opencodectx.Plan {
 	t.Helper()
-	input, err := json.Marshal(map[string]any{"session_id": "s1", "prompt": "continue", "live_message_ids": live})
+	input, err := json.Marshal(map[string]any{"session_id": "s1", "prompt": "continue", "live_message_ids": live, "confirms_recovery": live != nil})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return decodeOpenCodePlan(t, runACM(t, db, string(input), "opencode-context")).RecoveryText
+	return decodeOpenCodePlan(t, runACM(t, db, string(input), "opencode-context"))
+}
+
+func confirmRecovery(t *testing.T, db string, plan opencodectx.Plan) {
+	t.Helper()
+	input, err := json.Marshal(map[string]any{"session_id": "s1", "recovery_receipt": plan.RecoveryReceipt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := runACM(t, db, string(input), "opencode-context"); out != "" {
+		t.Fatalf("a confirmation printed %q", out)
+	}
 }
 
 func TestOpenCodeRecovery(t *testing.T) {
@@ -221,17 +236,23 @@ func TestOpenCodeRecovery(t *testing.T) {
 	if got := h.run("PreCompact", map[string]any{}); got != agents.CompactionGuidance {
 		t.Fatalf("PreCompact printed %q", got)
 	}
-	if got := openCodePlan(t, h.db, "m1"); got != "" {
+	if got := openCodePlan(t, h.db, "m1").RecoveryText; got != "" {
 		t.Fatalf("recovery before the compaction ended:\n%s", got)
 	}
 	if got := h.run("PostCompact", map[string]any{"trigger": "auto", "compact_summary": "short"}); got != "" {
 		t.Fatalf("PostCompact printed %q", got)
 	}
 	ingest("user", "human", "m5", "a prompt typed after the compaction")
-	if got := openCodePlan(t, h.db); got != "" {
-		t.Fatal("a plugin without recovery support used up the recovery")
+	if got := openCodePlan(t, h.db).RecoveryText; got != "" {
+		t.Fatal("a plugin without recovery support got a recovery it cannot confirm")
 	}
-	block := openCodePlan(t, h.db, "m3", "m5")
+	if lost := openCodePlan(t, h.db, "m3", "m5"); lost.RecoveryReceipt == nil {
+		t.Fatal("no recovery after the compaction")
+	}
+	// The plugin discarded that plan, so the next one must bring the text again.
+	plan := openCodePlan(t, h.db, "m3", "m5")
+	block := plan.RecoveryText
+	confirmRecovery(t, h.db, plan)
 	for _, want := range []string{humanRequest, "The lexer drops", `shell "go test ./config" failed`} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
@@ -242,8 +263,8 @@ func TestOpenCodeRecovery(t *testing.T) {
 			t.Errorf("block holds %q:\n%s", unwanted, block)
 		}
 	}
-	if again := openCodePlan(t, h.db, "m3", "m5"); again != "" {
-		t.Fatalf("recovery was handed out twice:\n%s", again)
+	if again := openCodePlan(t, h.db, "m3", "m5").RecoveryText; again != "" {
+		t.Fatalf("recovery was offered after its confirmation:\n%s", again)
 	}
 }
 
@@ -312,7 +333,7 @@ func TestRecoveryBudgetsHoldWithHugeInput(t *testing.T) {
 				var block string
 				if agent == core.AgentOpenCode {
 					h.run("PostCompact", map[string]any{"compact_summary": strings.Repeat("s ", 50_000)})
-					block = openCodePlan(t, h.db, "none")
+					block = openCodePlan(t, h.db, "none").RecoveryText
 				} else {
 					block = injected(t, h.run("SessionStart", map[string]any{"source": "compact"}))
 				}
@@ -518,4 +539,65 @@ func TestParallelSessionStartsInjectOnce(t *testing.T) {
 	if empty := slices.DeleteFunc(slices.Clone(outputs), func(out string) bool { return out != "" }); len(empty) != len(outputs)-1 {
 		t.Fatalf("%d of %d hooks injected the recovery, want 1", len(outputs)-len(empty), len(outputs))
 	}
+}
+
+// steppingClock moves on by step at every reading, like a slow machine.
+type steppingClock struct {
+	*testutil.FakeClock
+
+	step time.Duration
+}
+
+func (c steppingClock) Now() time.Time {
+	c.Advance(c.step)
+	return c.FakeClock.Now()
+}
+
+func TestLongTranscriptIsStoredOverSeveralHooks(t *testing.T) {
+	h := newHostSession(t, core.AgentClaude)
+	const lines = 400
+	want := make([]string, 0, lines+2)
+	for i := range lines {
+		text := fmt.Sprintf("answer %03d ", i) + strings.Repeat("detail ", 700)
+		h.write(h.claudeText(fmt.Sprintf("a%03d", i), text))
+		want = append(want, "assistant "+text)
+	}
+	slow := steppingClock{FakeClock: h.clock, step: maxCatchUpTime}
+	hook := func(event, prompt string) int {
+		t.Helper()
+		payload := h.payload(map[string]any{"prompt": prompt, "prompt_id": "p1", "last_assistant_message": "final", "context_window": map[string]any{"context_window_size": 10_000}})
+		runRoot(t, newRootCmdWith(newApp(slow)), h.db, payload, "hook", "--agent", "claude-code", "--event", event)
+		return len(h.messages())
+	}
+	first := hook("UserPromptSubmit", "p1")
+	if first < 2 || first > lines {
+		t.Fatalf("the first hook stored %d rows, want a part of the %d lines and the prompt", first, lines)
+	}
+	if hook("Stop", ""); h.query("SELECT COUNT(*) FROM summaries") != "0" {
+		t.Fatal("the conversation was summarized before its older part arrived")
+	}
+	for range lines {
+		if hook("PreCompact", "") == lines+2 {
+			break
+		}
+	}
+	h.assertOrder(append(want, "user p1", "assistant final")...)
+}
+
+func TestCommandsNameAutomation(t *testing.T) {
+	h := newHostSession(t, core.AgentClaude)
+	h.work()
+	found := h.acm("", "grep", "nightly")
+	if !strings.Contains(found, " automation]") || strings.Contains(found, " user]") {
+		t.Fatalf("grep:\n%s", found)
+	}
+	if out := h.acm("", "describe", strings.Fields(found)[0]); !strings.Contains(out, "origin:       automation") {
+		t.Fatalf("describe:\n%s", out)
+	}
+}
+
+func TestOpenCodeCheckpointIsNotStoredAsAPrompt(t *testing.T) {
+	h := newHostSession(t, core.AgentOpenCode)
+	h.acm(`{"agent":"opencode","session_id":"s1","messages":[{"role":"user","content":"<conversation-checkpoint>\nold","external_id":"c1"},{"role":"user","content":"why <conversation-checkpoint>?","external_id":"u1"}]}`, "ingest")
+	h.assertOrder("user why <conversation-checkpoint>?")
 }

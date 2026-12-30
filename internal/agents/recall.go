@@ -83,6 +83,9 @@ func RecallBlock(hits []RecallHit) string {
 
 func recallLine(hit RecallHit) string {
 	command, speaker := "acm describe ", string(hit.Role)
+	if hit.Automated {
+		speaker = string(core.OriginAutomation)
+	}
 	if hit.Kind == RecallSummary {
 		command, speaker = "acm expand ", "summary"
 	}
@@ -101,11 +104,13 @@ func (hit RecallHit) compareAge(other RecallHit) int {
 func messageRecallHits(hits []core.SearchHit) []RecallHit {
 	out := make([]RecallHit, 0, len(hits))
 	for _, hit := range hits {
+		if hit.Message.Role == core.RoleUser && isCheckpoint(hit.Message.Content) {
+			continue // acm 1.4 stored OpenCode's own summary as a prompt
+		}
 		out = append(out, RecallHit{
 			Kind: RecallMessage, ID: hit.Message.ID, ConversationID: hit.Message.ConversationID,
 			Role: hit.Message.Role, Content: hit.Message.Content, Seq: hit.Message.Seq, At: hit.Message.OccurredAt(),
-			// Rows from before acm 1.5 have no origin, so the text decides too.
-			Automated: hit.Message.Origin == core.OriginAutomation || promptOrigin(core.AgentClaude, hit.Message.Content) == core.OriginAutomation,
+			Automated: hit.Message.Role == core.RoleUser && isAutomation(hit.Message.Origin, hit.Message.Content),
 		})
 	}
 	return out

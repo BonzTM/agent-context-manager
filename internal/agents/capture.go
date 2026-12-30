@@ -231,6 +231,9 @@ func captureEventMessages(agent core.Agent, event string, h rawHook, payload []b
 	}
 }
 
+// captureUserPrompt names the prompt by its turn. A host that gives no turn ID
+// leaves only the payload to identify the event, so the same prompt sent twice in a
+// session is stored once: it cannot be told from a replay of the first event.
 func captureUserPrompt(agent core.Agent, h rawHook, payload []byte) []core.IngestMessage {
 	if h.Prompt == "" {
 		return nil

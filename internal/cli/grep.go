@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bonztm/agent-context-manager/internal/agents"
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
@@ -92,7 +93,7 @@ func printGrepResult(out io.Writer, result grepResult) {
 	}
 	for _, h := range result.Messages {
 		fmt.Fprintf(out, "%s  [%s seq=%d %s]  %s\n",
-			h.Message.ID, h.Message.ConversationID, h.Message.Seq, h.Message.Role, strings.ReplaceAll(h.Snippet, "\n", " "))
+			h.Message.ID, h.Message.ConversationID, h.Message.Seq, agents.Speaker(h.Message), strings.ReplaceAll(h.Snippet, "\n", " "))
 	}
 	for _, h := range result.Summaries {
 		fmt.Fprintf(out, "%s  [%s depth=%d covers seq %d-%d]  %s\n",
