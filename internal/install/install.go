@@ -4,18 +4,18 @@
 // resolves the per-project database from the working directory at hook time.
 //
 // Edits are safe by construction: JSON and TOML configs are parsed before they
-// are changed, existing keys are preserved, and instruction blocks are
-// marker-guarded so re-running updates in place. acm never overwrites a config
+// are changed, acm's entries are inserted into the existing text, and instruction
+// blocks are marker-guarded so re-running updates in place. acm never overwrites a config
 // it cannot parse.
 package install
 
 import (
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -50,56 +50,68 @@ type Result struct {
 // dry run: it reports what would change without writing anything.
 func Run(agent core.Agent, home string, apply bool) (Result, error) {
 	res := Result{Agent: agent, Apply: apply}
+	var err error
 	switch agent {
 	case core.AgentClaude:
-		if err := res.add(claudeSettings(home, apply)); err != nil {
-			return Result{}, err
-		}
-		if err := res.add(instructions(filepath.Join(home, ".claude", "CLAUDE.md"), apply)); err != nil {
-			return Result{}, err
-		}
+		err = res.installClaude(home)
 	case core.AgentCodex:
-		if err := res.add(codexHooks(home, apply)); err != nil {
-			return Result{}, err
-		}
-		if err := res.add(codexNotify(home, apply)); err != nil {
-			return Result{}, err
-		}
-		if err := res.add(instructions(filepath.Join(home, ".codex", "AGENTS.md"), apply)); err != nil {
-			return Result{}, err
-		}
-		res.Notes = append(res.Notes,
-			agents.CodexTrustNote,
-			"Codex hooks (~/.codex/hooks.json) are user-level and need no project trust. notify (assistant-turn capture) is set in ~/.codex/config.toml and must be global, which it now is.")
+		err = res.installCodex(home)
 	case core.AgentOpenCode:
-		if err := res.add(opencodePlugin(home, apply)); err != nil {
-			return Result{}, err
-		}
-		if err := res.add(instructions(filepath.Join(opencodeConfigDir(home), "AGENTS.md"), apply)); err != nil {
-			return Result{}, err
-		}
-		res.Notes = append(res.Notes,
-			"The OpenCode plugin (OpenCode 2.x) is auto-loaded from its directory (no opencode.json edit needed) and shells out to 'acm' — ensure the binary is on PATH.")
-		legacy, err := legacyOpencodePluginNote(home)
-		if err != nil {
-			return Result{}, err
-		}
-		if legacy != "" {
-			res.Notes = append(res.Notes, legacy)
-		}
+		err = res.installOpenCode(home)
 	case core.AgentAntigravity:
-		if err := res.add(antigravityHooks(home, apply)); err != nil {
-			return Result{}, err
-		}
-		if err := res.add(instructions(filepath.Join(home, ".gemini", "AGENTS.md"), apply)); err != nil {
-			return Result{}, err
-		}
-		res.Notes = append(res.Notes,
-			"Antigravity hooks (~/.gemini/config/hooks.json) run with ~/.gemini/config as process cwd; acm hook resolves each project's .acm/ database from the payload's workspacePaths/cwd.")
+		err = res.installAntigravity(home)
 	default:
-		return Result{}, fmt.Errorf("install: unknown agent %q (want claude-code|codex|opencode|antigravity)", agent)
+		err = fmt.Errorf("install: unknown agent %q (want claude-code|codex|opencode|antigravity)", agent)
+	}
+	if err != nil {
+		return Result{}, err
 	}
 	return res, nil
+}
+
+func (r *Result) installClaude(home string) error {
+	if err := r.add(claudeSettings(home, r.Apply)); err != nil {
+		return err
+	}
+	return r.add(instructions(filepath.Join(home, ".claude", "CLAUDE.md"), r.Apply))
+}
+
+func (r *Result) installCodex(home string) error {
+	if err := r.add(codexHooks(home, r.Apply)); err != nil {
+		return err
+	}
+	if err := r.add(codexNotify(home, r.Apply)); err != nil {
+		return err
+	}
+	r.Notes = append(r.Notes,
+		agents.CodexTrustNote,
+		"Codex hooks (~/.codex/hooks.json) are user-level and need no project trust. notify (assistant-turn capture) is set in ~/.codex/config.toml and must be global, which it now is.")
+	return r.add(instructions(filepath.Join(home, ".codex", "AGENTS.md"), r.Apply))
+}
+
+func (r *Result) installOpenCode(home string) error {
+	if err := r.add(opencodePlugin(home, r.Apply)); err != nil {
+		return err
+	}
+	if err := r.add(instructions(filepath.Join(opencodeConfigDir(home), "AGENTS.md"), r.Apply)); err != nil {
+		return err
+	}
+	r.Notes = append(r.Notes,
+		"The OpenCode plugin (OpenCode 2.x) is auto-loaded from its directory (no opencode.json edit needed) and shells out to 'acm' — ensure the binary is on PATH.")
+	legacy, err := legacyOpencodePluginNote(home)
+	if err == nil && legacy != "" {
+		r.Notes = append(r.Notes, legacy)
+	}
+	return err
+}
+
+func (r *Result) installAntigravity(home string) error {
+	if err := r.add(antigravityHooks(home, r.Apply)); err != nil {
+		return err
+	}
+	r.Notes = append(r.Notes,
+		"Antigravity hooks (~/.gemini/config/hooks.json) run with ~/.gemini/config as process cwd; acm hook resolves each project's .acm/ database from the payload's workspacePaths/cwd.")
+	return r.add(instructions(filepath.Join(home, ".gemini", "AGENTS.md"), r.Apply))
 }
 
 func (r *Result) add(c Change, err error) error {
@@ -113,102 +125,105 @@ func (r *Result) add(c Change, err error) error {
 // --- Claude Code: ~/.claude/settings.json ---
 
 func claudeSettings(home string, apply bool) (Change, error) {
-	path := filepath.Join(home, ".claude", "settings.json")
-	m, err := readJSON(path)
+	file, err := openJSONFile(filepath.Join(home, ".claude", "settings.json"))
 	if err != nil {
 		return Change{}, err
 	}
-	changed := ensureAllow(m, "Bash(acm:*)")
-	changed = ensureHooks(m, core.AgentClaude) || changed
-	return finishJSON(path, m, changed, apply, "hooks + Bash(acm:*) permission")
+	if err := ensureAllow(file, "Bash(acm:*)"); err != nil {
+		return Change{}, err
+	}
+	if err := ensureHooks(file, core.AgentClaude); err != nil {
+		return Change{}, err
+	}
+	return file.finish(apply, "hooks + Bash(acm:*) permission")
 }
 
 // --- Codex: ~/.codex/hooks.json (standalone JSON, same nested schema as Claude) ---
 
 func codexHooks(home string, apply bool) (Change, error) {
-	path := filepath.Join(home, ".codex", "hooks.json")
-	m, err := readJSON(path)
+	file, err := openJSONFile(filepath.Join(home, ".codex", "hooks.json"))
 	if err != nil {
 		return Change{}, err
 	}
-	return finishJSON(path, m, ensureHooks(m, core.AgentCodex), apply, "capture and compaction hooks")
+	if err := ensureHooks(file, core.AgentCodex); err != nil {
+		return Change{}, err
+	}
+	return file.finish(apply, "capture and compaction hooks")
 }
 
 // --- Antigravity: ~/.gemini/config/hooks.json (named top-level hook blocks) ---
 
 func antigravityHooks(home string, apply bool) (Change, error) {
-	path := filepath.Join(home, ".gemini", "config", "hooks.json")
-	m, err := readJSON(path)
+	file, err := openJSONFile(filepath.Join(home, ".gemini", "config", "hooks.json"))
 	if err != nil {
 		return Change{}, err
 	}
-	acmBlock := childMap(m, "acm")
-	changed := ensureFlatHookEntry(acmBlock, "PreInvocation", "acm hook --agent antigravity --event PreInvocation")
-	changed = ensureGroupedHookEntry(acmBlock, "PostToolUse", "*", "acm hook --agent antigravity --event PostToolUse") || changed
-	changed = ensureFlatHookEntry(acmBlock, "Stop", "acm hook --agent antigravity --event Stop") || changed
-	return finishJSON(path, m, changed, apply, "PreInvocation + PostToolUse + Stop hooks")
+	if err := ensureFlatHookEntry(file, "PreInvocation"); err != nil {
+		return Change{}, err
+	}
+	if err := ensureToolHookEntry(file); err != nil {
+		return Change{}, err
+	}
+	if err := ensureFlatHookEntry(file, "Stop"); err != nil {
+		return Change{}, err
+	}
+	return file.finish(apply, "PreInvocation + PostToolUse + Stop hooks")
 }
 
-func ensureFlatHookEntry(hookBlock map[string]any, event, command string) bool {
-	entries := anySlice(hookBlock[event])
-	for _, e := range entries {
-		hm, ok := e.(map[string]any)
-		if !ok {
-			continue
-		}
-		if cmd, ok := hm["command"].(string); ok && strings.Contains(cmd, command) {
-			return false
-		}
-	}
-	entry := map[string]any{"type": "command", "command": command}
-	hookBlock[event] = append(entries, entry)
-	return true
+const antigravityBlock = "acm"
+
+func antigravityEntries(file *jsonFile, event string) []any {
+	return anySlice(anyMap(file.root[antigravityBlock])[event])
 }
 
-func ensureGroupedHookEntry(hookBlock map[string]any, event, matcher, command string) bool {
-	entries := anySlice(hookBlock[event])
-	for _, e := range entries {
-		if entry, ok := e.(map[string]any); ok && runsCommand(entry, command) {
-			return false
+func ensureFlatHookEntry(file *jsonFile, event string) error {
+	command := agents.HookSpec{Event: event}.Command(core.AgentAntigravity)
+	for _, e := range antigravityEntries(file, event) {
+		if existing, ok := anyMap(e)["command"].(string); ok && strings.Contains(existing, command) {
+			return nil
 		}
 	}
-	entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}}
-	if matcher != "" {
-		entry["matcher"] = matcher
-	}
-	hookBlock[event] = append(entries, entry)
-	return true
+	return file.add(map[string]any{"type": "command", "command": command}, antigravityBlock, event)
 }
 
-func ensureAllow(m map[string]any, perm string) bool {
-	perms := childMap(m, "permissions")
-	allow := anySlice(perms["allow"])
-	if hasString(allow, perm) {
-		perms["allow"] = allow
-		return false
+func ensureToolHookEntry(file *jsonFile) error {
+	spec := agents.HookSpec{Event: "PostToolUse", Matcher: "*"}
+	for _, e := range antigravityEntries(file, spec.Event) {
+		if runsCommand(anyMap(e), spec.Command(core.AgentAntigravity)) {
+			return nil
+		}
 	}
-	perms["allow"] = append(allow, perm)
-	return true
+	return file.add(groupedEntry(spec, core.AgentAntigravity), antigravityBlock, spec.Event)
+}
+
+func groupedEntry(spec agents.HookSpec, agent core.Agent) map[string]any {
+	entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": spec.Command(agent)}}}
+	if spec.Matcher != "" {
+		entry["matcher"] = spec.Matcher
+	}
+	return entry
+}
+
+func ensureAllow(file *jsonFile, permission string) error {
+	if slices.Contains(anySlice(anyMap(file.root["permissions"])["allow"]), any(permission)) {
+		return nil
+	}
+	return file.add(permission, "permissions", "allow")
 }
 
 // ensureHooks adds the hooks that acm needs and the file lacks, under the
 // top-level "hooks" object. New entries go last, because Codex records trust by
 // the position of an entry.
-func ensureHooks(m map[string]any, agent core.Agent) bool {
-	hooks := childMap(m, "hooks")
-	changed := false
+func ensureHooks(file *jsonFile, agent core.Agent) error {
 	for _, spec := range agents.HookSpecs(agent) {
-		if hasHook(anySlice(hooks[spec.Event]), spec, agent) {
+		if hasHook(anySlice(anyMap(file.root["hooks"])[spec.Event]), spec, agent) {
 			continue
 		}
-		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": spec.Command(agent)}}}
-		if spec.Matcher != "" {
-			entry["matcher"] = spec.Matcher
+		if err := file.add(groupedEntry(spec, agent), "hooks", spec.Event); err != nil {
+			return err
 		}
-		hooks[spec.Event] = append(anySlice(hooks[spec.Event]), entry)
-		changed = true
 	}
-	return changed
+	return nil
 }
 
 func hasHook(entries []any, spec agents.HookSpec, agent core.Agent) bool {
@@ -416,18 +431,6 @@ func ensureInstructions(text, block string) (newText string, changed, unmanaged 
 
 // --- shared helpers ---
 
-func finishJSON(path string, m map[string]any, changed, apply bool, what string) (Change, error) {
-	if !changed {
-		return Change{Path: path, Summary: "already configured (" + what + ")", Skipped: true}, nil
-	}
-	if apply {
-		if err := writeJSON(path, m); err != nil {
-			return Change{}, err
-		}
-	}
-	return Change{Path: path, Summary: verb(apply) + " " + what, Applied: apply}, nil
-}
-
 func verb(apply bool) string {
 	if apply {
 		return "installed"
@@ -435,58 +438,20 @@ func verb(apply bool) string {
 	return "would install"
 }
 
-func childMap(m map[string]any, key string) map[string]any {
-	if c, ok := m[key].(map[string]any); ok {
-		return c
+// anyMap returns v as an object, or nil.
+func anyMap(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
 	}
-	c := map[string]any{}
-	m[key] = c
-	return c
+	return nil
 }
 
+// anySlice returns v as an array, or nil.
 func anySlice(v any) []any {
 	if s, ok := v.([]any); ok {
 		return s
 	}
 	return nil
-}
-
-func hasString(s []any, want string) bool {
-	for _, e := range s {
-		if v, ok := e.(string); ok && v == want {
-			return true
-		}
-	}
-	return false
-}
-
-func readJSON(path string) (map[string]any, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]any{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("install: read %s: %w", path, err)
-	}
-	if strings.TrimSpace(string(data)) == "" {
-		return map[string]any{}, nil
-	}
-	var m map[string]any
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("install: %s is not valid JSON; acm will not overwrite it. Fix or move it, then retry: %w", path, err)
-	}
-	if m == nil {
-		m = map[string]any{}
-	}
-	return m, nil
-}
-
-func writeJSON(path string, m map[string]any) error {
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return fmt.Errorf("install: encode %s: %w", path, err)
-	}
-	return writeFile(path, append(data, '\n'))
 }
 
 func readText(path string) (string, error) {
