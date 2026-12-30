@@ -28,6 +28,7 @@ const (
 type piece struct {
 	kind   pieceKind
 	text   string
+	source string // the text with its line breaks
 	glue   string // what separates it from the piece before it
 	indent int    // the level of a heading
 	first  bool   // starts a paragraph, list item, quotation, or code block
@@ -97,7 +98,7 @@ func (r *pieceReader) addCode(lines []string) {
 	for i, line := range lines {
 		trimmed[i] = strings.TrimSpace(line)
 	}
-	r.pieces = append(r.pieces, piece{kind: pieceCode, text: strings.Join(trimmed, lineMark), glue: " ", first: true, spaced: r.spaced})
+	r.pieces = append(r.pieces, piece{kind: pieceCode, text: strings.Join(trimmed, lineMark), source: strings.Join(trimmed, "\n"), glue: " ", first: true, spaced: r.spaced})
 	r.spaced = false
 }
 
@@ -140,12 +141,12 @@ func (r *pieceReader) flush() {
 	}
 	next := r.block
 	if next.kind != pieceSentence {
-		next.text = strings.Join(r.lines, " ")
+		next.text, next.source = strings.Join(r.lines, " "), strings.Join(r.lines, "\n")
 		r.pieces = append(r.pieces, next)
 	} else {
 		for _, run := range unwrap(r.lines) {
 			for _, sentence := range splitSentences(run) {
-				next.text = sentence
+				next.text, next.source = sentence, sentence
 				r.pieces = append(r.pieces, next)
 				next.first, next.spaced, next.glue = false, false, " "
 			}

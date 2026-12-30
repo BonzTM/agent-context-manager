@@ -43,8 +43,10 @@ type statement struct {
 	asks   bool     // ends with a question
 	// guarded marks a whole message that must not be taken apart.
 	guarded bool
-	rule    bool // holds an English rule, limit, or retraction
-	spoken  bool // from the user role and not automated
+	pieces  []piece      // the parts of a guarded message
+	plan    *excerptPlan // set once the message has been cut
+	rule    bool         // holds an English rule, limit, or retraction
+	spoken  bool         // from the user role and not automated
 }
 
 const (

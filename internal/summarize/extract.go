@@ -3,6 +3,7 @@ package summarize
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -21,6 +22,8 @@ const (
 	footerReserve   = 36
 	// minStatementTokens is the length that a rule may have in any budget.
 	minStatementTokens = 40
+	// markerTokens is what the label and marker of a cut message take.
+	markerTokens = 14
 	// minUsefulTokens is the smallest budget a cut statement is still worth.
 	minUsefulTokens = 6
 )
@@ -174,17 +177,18 @@ func (e *extraction) cost(counted func(statement) bool) int {
 // order in which they are to be taken.
 func (e *extraction) fitByKind() [][]int {
 	isRule := func(item statement) bool { return item.kind == kindDirective || item.guarded }
-	// Rules and whole messages stay uncut when all of them fit their share.
-	roomy := e.cost(isRule) <= int(kindShare[kindDirective]*float64(e.budget))
+	ruleLimit := e.fairLimit(isRule)
 	byKind := make([][]int, kindCount)
 	for index, item := range e.statements {
-		if !isRule(item) || !roomy {
-			fitted, ok := item.fit(e.statementLimit(item.kind))
-			if !ok {
-				continue // counted as elided
-			}
-			e.statements[index] = fitted
+		limit := ruleLimit
+		if !isRule(item) {
+			limit = e.statementLimit(item.kind)
 		}
+		fitted, ok := item.fit(limit)
+		if !ok {
+			continue // counted as elided
+		}
+		e.statements[index] = fitted
 		byKind[item.kind] = append(byKind[item.kind], index)
 	}
 	// A later rule or decision can replace an earlier one, so the newest go first.
@@ -194,11 +198,32 @@ func (e *extraction) fitByKind() [][]int {
 	return byKind
 }
 
-// statementLimit is the longest text of one statement. Rules and questions may
+// fairLimit divides the share of the rules: each statement gets what it needs up to
+// one limit, and what short ones leave goes to the long ones. When there are too many
+// for a useful limit, the newest are taken first.
+func (e *extraction) fairLimit(isRule func(statement) bool) int {
+	var costs []int
+	for _, item := range e.statements {
+		if isRule(item) {
+			costs = append(costs, countTokens(item.render()))
+		}
+	}
+	slices.Sort(costs)
+	left := int(kindShare[kindDirective] * float64(e.budget))
+	for i, cost := range costs {
+		if share := left / (len(costs) - i); cost > share {
+			return max(share-markerTokens, minStatementTokens) * charsPerToken
+		}
+		left -= cost
+	}
+	return math.MaxInt
+}
+
+// statementLimit is the longest text of one other statement. Questions and wishes may
 // use a third of the budget, because their exact wording matters.
 func (e *extraction) statementLimit(kind statementKind) int {
 	limit := max(e.budget/3, minStatementTokens) * charsPerToken
-	if kind == kindDirective || kind == kindInstruction || kind == kindQuestion {
+	if kind == kindInstruction || kind == kindQuestion {
 		return limit
 	}
 	return min(limit, maxStatementRunes)
@@ -230,7 +255,6 @@ func (e *extraction) take(indexes []int, limit int) {
 
 // shorten cuts a whole message to the tokens that are left.
 func (e *extraction) shorten(item statement, tokens int) (line string, cost int) {
-	const markerTokens = 14
 	cut, _ := item.fit(max(tokens-markerTokens, minUsefulTokens) * charsPerToken)
 	line = cut.render()
 	return line, countTokens(line)
@@ -245,7 +269,11 @@ func (e *extraction) takeHead(byKind [][]int) {
 		}
 		item := e.statements[indexes[0]]
 		room := max(e.budget, minUsefulTokens)*charsPerToken - len(item.label) - len(item.agent)
-		item, ok := item.fit(max(room, minUsefulTokens*charsPerToken))
+		room = max(room, minUsefulTokens*charsPerToken)
+		if item.guarded {
+			room += gapRunes // the marker in the text may exceed so small a budget
+		}
+		item, ok := item.fit(room)
 		if !ok {
 			continue
 		}
@@ -322,15 +350,14 @@ func (s statement) render() string {
 // reader sees it first. A list keeps its lead-in and loses whole items. ok is
 // false for a statement that would mean something else when cut.
 func (s statement) fit(limit int) (fitted statement, ok bool) {
-	total := utf8.RuneCountInString(s.text)
-	if total <= limit {
+	if s.guarded {
+		return s.shorten(limit), true
+	}
+	if utf8.RuneCountInString(s.text) <= limit {
 		return s, true
 	}
 	if s.atomic {
 		return s, false
-	}
-	if s.guarded {
-		return s.cutMiddle(limit), true
 	}
 	if len(s.items) > 0 && utf8.RuneCountInString(s.lead) <= limit {
 		shown := 0
