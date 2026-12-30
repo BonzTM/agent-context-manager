@@ -76,7 +76,7 @@ func storedMessages(t *testing.T, dbPath string) int64 {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	stats, err := store.NewSQLite(db, clock).Stats(t.Context())
+	stats, err := store.NewSQLite(db, core.SystemClock{}).Stats(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +213,18 @@ func TestRehomeSplitsAPooledDatabase(t *testing.T) {
 		t.Fatalf("doctor does not warn about the pool:\n%s", doctor)
 	}
 
-	runACM(t, pool, "", "rehome", "--apply")
+	const remains = "still holds the moved text in free pages"
+	if copied := runACM(t, pool, "", "rehome", "--apply", "--keep-source"); strings.Contains(copied, remains) {
+		t.Fatalf("a copy removes nothing:\n%s", copied)
+	}
+	moved := runACM(t, pool, "", "rehome", "--apply")
+	if strings.Count(moved, remains) != 1 || !strings.Contains(moved, "scrub --apply") || !strings.Contains(moved, "not overwritten") {
+		t.Fatalf("the output does not name the remains once:\n%s", moved)
+	}
 	assertStored(t, work, 3)
 	assertStored(t, one, 3)
 	assertStored(t, two, 1)
-	if again := runACM(t, pool, "", "rehome", "--apply"); strings.Contains(again, "done ") {
+	if again := runACM(t, pool, "", "rehome", "--apply"); strings.Contains(again, "done ") || strings.Contains(again, remains) {
 		t.Fatalf("second run moved something:\n%s", again)
 	}
 	t.Chdir(one)

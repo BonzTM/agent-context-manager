@@ -43,13 +43,16 @@ type hostSession struct {
 func newHostSession(t *testing.T, agent core.Agent) *hostSession {
 	t.Helper()
 	fake := testutil.NewFakeClock(time.Date(2026, 6, 18, 12, 0, 0, 0, time.UTC))
-	previous := clock
-	clock = fake
-	t.Cleanup(func() { clock = previous })
 	dir := t.TempDir()
 	h := &hostSession{t: t, agent: agent, session: "s1", db: filepath.Join(dir, "acm.db"), transcript: filepath.Join(dir, "session.jsonl"), clock: fake}
 	h.write("")
 	return h
+}
+
+// acm runs a command on the clock of the session.
+func (h *hostSession) acm(stdin string, args ...string) string {
+	h.t.Helper()
+	return runRoot(h.t, newRootCmdWith(newApp(h.clock)), h.db, stdin, args...)
 }
 
 // stamp advances time and returns it in the host's format.
@@ -80,7 +83,7 @@ func (h *hostSession) write(lines ...string) {
 func (h *hostSession) hook(event string, fields map[string]any) {
 	h.t.Helper()
 	h.clock.Advance(100 * time.Millisecond)
-	runACM(h.t, h.db, h.payload(fields), "hook", "--agent", string(h.agent), "--event", event)
+	h.acm(h.payload(fields), "hook", "--agent", string(h.agent), "--event", event)
 }
 
 func (h *hostSession) payload(fields map[string]any) string {
@@ -104,7 +107,7 @@ func (h *hostSession) messages() []core.Message {
 		h.t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	messages, err := store.NewSQLite(db, clock).ListMessages(h.t.Context(), core.DeriveConversationID(h.agent, h.session), 0, 0)
+	messages, err := store.NewSQLite(db, h.clock).ListMessages(h.t.Context(), core.DeriveConversationID(h.agent, h.session), 0, 0)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -192,7 +195,7 @@ func TestClaudeLateTranscriptTextMovesIntoPlace(t *testing.T) {
 	h.assertOrder("user first", "assistant before the tool", "tool t1", "assistant final answer", "user second", "tool t2")
 
 	// Compaction after the first Stop had persisted a window without the late row.
-	window := runACM(t, h.db, "", "window", core.DeriveConversationID(h.agent, h.session))
+	window := h.acm("", "window", core.DeriveConversationID(h.agent, h.session))
 	if !strings.Contains(window, "before the tool") {
 		t.Fatalf("late row missing from the active window:\n%s", window)
 	}
@@ -232,8 +235,8 @@ func TestClaudePromptStoredBeforePromptIDsStillDedupes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runACM(t, h.db, string(legacy), "ingest")
-	runACM(t, h.db, payload, "hook", "--agent", "claude-code", "--event", "UserPromptSubmit")
+	h.acm(string(legacy), "ingest")
+	h.acm(payload, "hook", "--agent", "claude-code", "--event", "UserPromptSubmit")
 	h.assertOrder("user old prompt")
 }
 
@@ -269,7 +272,7 @@ func TestCodexTurnIsStoredInOrder(t *testing.T) {
 	h.write(h.codexText("m3", "final_answer", "queue is empty"))
 	h.hook("Stop", map[string]any{"turn_id": "turn-1", "last_assistant_message": "queue is empty"})
 	notify := `{"type":"agent-turn-complete","thread-id":"s1","turn-id":"turn-1","input-messages":["check the queue","steer: be brief"],"last-assistant-message":"queue is empty"}`
-	runACM(t, h.db, "", "hook", "--agent", "codex", "--event", "agent-turn-complete", notify)
+	h.acm("", "hook", "--agent", "codex", "--event", "agent-turn-complete", notify)
 
 	h.assertOrder("user check the queue", "assistant reading the queue", "tool call_1", "assistant one item left",
 		"tool call_2", "user steer: be brief", "assistant queue is empty")
@@ -287,7 +290,7 @@ func TestCodexFinalAnswerIsStoredOnce(t *testing.T) {
 	steps := map[string]func(h *hostSession){
 		"stop": func(h *hostSession) { h.hook("Stop", stop) },
 		"notify": func(h *hostSession) {
-			runACM(t, h.db, "", "hook", "--agent", "codex", "--event", "agent-turn-complete", notify)
+			h.acm("", "hook", "--agent", "codex", "--event", "agent-turn-complete", notify)
 		},
 		"rollout": func(h *hostSession) { h.write(started, h.codexText("m1", "final_answer", "the answer")) },
 	}
@@ -346,7 +349,7 @@ func TestAntigravityTurnIsStoredInOrder(t *testing.T) {
 func TestIngestOrdersOpenCodeRowsByEventTime(t *testing.T) {
 	h := newHostSession(t, core.AgentOpenCode)
 	ingest := func(role, content, id, at string) {
-		runACM(t, h.db, fmt.Sprintf(`{"agent":"opencode","session_id":"s1","messages":[{"role":%q,"content":%q,"external_id":%q,"event_at":%q}]}`, role, content, id, at), "ingest")
+		h.acm(fmt.Sprintf(`{"agent":"opencode","session_id":"s1","messages":[{"role":%q,"content":%q,"external_id":%q,"event_at":%q}]}`, role, content, id, at), "ingest")
 	}
 	ingest("user", "go", "m1", "2026-06-18T11:00:00.000Z")
 	ingest("tool", "result", "t1", "2026-06-18T11:00:02.000Z")
@@ -382,16 +385,16 @@ func TestBackfillPlacesRowsByEventTime(t *testing.T) {
 	second := h.stamp()
 	h.write(h.claudePrompt("one", ""), lost)
 	raw := h.payload(map[string]any{"prompt": "one"})
-	runACM(t, h.db, fmt.Sprintf(`{"agent":"claude-code","session_id":"s1","messages":[
+	h.acm(fmt.Sprintf(`{"agent":"claude-code","session_id":"s1","messages":[
 		{"role":"user","content":"one","external_id":"p1:input:0","event_at":%q,"raw":%q},
 		{"role":"user","content":"two","external_id":"p2:input:0","event_at":%q}]}`, first, raw, second), "ingest")
 
-	dry := runACM(t, h.db, "", "backfill", "--agent", "claude-code")
+	dry := h.acm("", "backfill", "--agent", "claude-code")
 	if !strings.Contains(dry, "missing=1 appended=0") {
 		t.Fatalf("dry run = %q", dry)
 	}
 	h.assertOrder("user one", "user two")
-	runACM(t, h.db, "", "backfill", "--apply")
+	h.acm("", "backfill", "--apply")
 	h.assertOrder("user one", "assistant lost text", "user two")
 }
 

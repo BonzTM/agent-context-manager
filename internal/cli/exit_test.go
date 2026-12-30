@@ -125,7 +125,7 @@ func TestHookNeverExitsWithTheBlockingStatus(t *testing.T) {
 }
 
 func TestPanicIsAFailure(t *testing.T) {
-	a := newApp()
+	a := newApp(core.SystemClock{})
 	root := newRootCmdWith(a)
 	var stderr strings.Builder
 	root.SetErr(&stderr)

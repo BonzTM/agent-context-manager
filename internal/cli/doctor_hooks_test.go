@@ -96,12 +96,12 @@ func TestCheckOpenCodePlugin(t *testing.T) {
 func TestDoctorReportsFailedHooks(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	h := newHostSession(t, core.AgentCodex)
-	runACM(t, h.db, "{broken", "hook", "--agent", "codex", "--event", "Stop")
-	if out := runACM(t, h.db, "", "doctor"); !strings.Contains(out, `1 hook(s) failed in the last 7 days`) || !strings.Contains(out, `codex Stop at`) || !strings.Contains(out, "status:         ok") {
+	h.acm("{broken", "hook", "--agent", "codex", "--event", "Stop")
+	if out := h.acm("", "doctor"); !strings.Contains(out, `1 hook(s) failed in the last 7 days`) || !strings.Contains(out, `codex Stop at`) || !strings.Contains(out, "status:         ok") {
 		t.Fatalf("doctor:\n%s", out)
 	}
 	h.clock.Advance(hookFailuresReported + time.Second)
-	if out := runACM(t, h.db, "", "doctor"); strings.Contains(out, "failed in the last") {
+	if out := h.acm("", "doctor"); strings.Contains(out, "failed in the last") {
 		t.Fatalf("an old failure is still reported:\n%s", out)
 	}
 }
@@ -116,5 +116,26 @@ func TestHookFailureRecordStaysSmall(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil || info.Size() == 0 || info.Size() > maxHookFailuresBytes+200 || info.Mode().Perm() != 0o600 {
 		t.Fatalf("info = %+v, %v", info, err)
+	}
+}
+
+func TestOversizedHookPayloadIsARecordedFailure(t *testing.T) {
+	h := newHostSession(t, core.AgentClaude)
+	h.acm("", "stats") // creates the state directory
+	producer := &endlessSpace{}
+	got := executeACM(t, producer, "--db", h.db, "hook", "--agent", "claude-code", "--event", "PostToolUse")
+	if got.code != exitOK || got.stdout != "" || !strings.Contains(got.stderr, "exceeds 67108864 bytes") {
+		t.Fatalf("result = %+v, want exit 0 and the cause on stderr", got)
+	}
+	if producer.read > 2*maxStdinBytes {
+		t.Fatalf("read %d bytes", producer.read)
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(h.db), hookFailuresName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := string(raw)
+	if !strings.Contains(record, `"event":"PostToolUse","stage":"payload"`) {
+		t.Fatalf("failure record = %q", record)
 	}
 }

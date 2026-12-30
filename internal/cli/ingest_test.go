@@ -20,7 +20,7 @@ type acmResult struct {
 
 func executeACM(t *testing.T, stdin io.Reader, args ...string) acmResult {
 	t.Helper()
-	a := newApp()
+	a := newApp(core.SystemClock{})
 	root := newRootCmdWith(a)
 	var stdout, stderr bytes.Buffer
 	root.SetIn(stdin)
@@ -134,7 +134,7 @@ func TestIngestBoundsItsInput(t *testing.T) {
 	if got.code != exitFailure || !strings.Contains(got.stderr, "exceeds 67108864 bytes") {
 		t.Fatalf("result = %+v, want a clear limit", got)
 	}
-	if producer.read > 2*maxIngestBytes {
+	if producer.read > 2*maxStdinBytes {
 		t.Fatalf("read %d bytes", producer.read)
 	}
 	if raw, err := readBounded(strings.NewReader("1234"), 4); err != nil || string(raw) != "1234" {

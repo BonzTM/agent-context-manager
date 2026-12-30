@@ -44,7 +44,7 @@ func (a *app) recallRequest(ctx context.Context, sq *store.SQLite, agent core.Ag
 	return agents.AutomaticRecallRequest{
 		Agent: agent, ConversationID: conversationID, Query: query, State: state,
 		PromptStored: mode == privacy.SessionCapture && state.Prompt.ID != "",
-		Limit:        limit, Now: clock.Now(),
+		Limit:        limit, Now: a.clock.Now(),
 	}, err == nil, err
 }
 

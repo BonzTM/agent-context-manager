@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bonztm/agent-context-manager/internal/config"
+	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
 // Exit codes of acm.
@@ -37,7 +38,7 @@ func usagef(format string, args ...any) error {
 // exactly once, through the configured logger, so --log-json and --log-level
 // apply to it too.
 func Execute(ctx context.Context, args []string) int {
-	a := newApp()
+	a := newApp(core.SystemClock{})
 	return a.execute(ctx, newRootCmdWith(a), args)
 }
 

@@ -23,7 +23,7 @@ const humanRequest = "Make the config parser reject duplicate keys.\nKeep the pu
 func (h *hostSession) run(event string, fields map[string]any) string {
 	h.t.Helper()
 	h.clock.Advance(100_000_000)
-	return strings.TrimSpace(runACM(h.t, h.db, h.payload(fields), "hook", "--agent", string(h.agent), "--event", event))
+	return strings.TrimSpace(h.acm(h.payload(fields), "hook", "--agent", string(h.agent), "--event", event))
 }
 
 // injected decodes hook output and returns the text the host shows its model.
@@ -210,7 +210,7 @@ func TestOpenCodeRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		runACM(t, h.db, string(payload), "ingest")
+		h.acm(string(payload), "ingest")
 	}
 	ingest("user", "human", "m1", humanRequest)
 	ingest("assistant", "", "m2", "The lexer drops the second key, so the check belongs in the decoder.")
@@ -356,7 +356,7 @@ func (h *hostSession) seedHuge(filler string) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	runACM(h.t, h.db, string(payload), "ingest")
+	h.acm(string(payload), "ingest")
 }
 
 func utf16Units(text string) []byte {
@@ -488,7 +488,7 @@ func TestReportedWindowLowersTheCompactionBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		runACM(t, h.db, string(payload), "ingest")
+		h.acm(string(payload), "ingest")
 		h.run("Stop", map[string]any{"context_window": map[string]any{"context_window_size": window}})
 		if got := h.query("SELECT COUNT(*) > 0 FROM summaries") == "1"; got != want {
 			t.Errorf("window %d: summaries exist = %t, want %t", window, got, want)

@@ -49,7 +49,7 @@ type app struct {
 	policy   *privacy.Policy
 }
 
-func newApp() *app { return &app{clock: clock} }
+func newApp(clock core.Clock) *app { return &app{clock: clock} }
 
 // rootLong is the help text of acm itself.
 const rootLong = `acm (agent-context-manager) is a local, lossless long-context manager for AI
@@ -153,10 +153,6 @@ func addCommands(root *cobra.Command, a *app) {
 		newMapCmd(a),
 	)
 }
-
-// clock is the time source of a new command tree. Commands use app.clock. Two
-// files still read this variable directly: hook.go and opencode_context.go.
-var clock core.Clock = core.SystemClock{}
 
 // newStore opens (and migrates) the database, returning the SQLite store and
 // the owning handle. The caller must Close the *store.DB.

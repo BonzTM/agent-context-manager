@@ -66,11 +66,16 @@ func runRehome(cmd *cobra.Command, plan rehomePlan, apply, keepSource bool) erro
 		return err
 	}
 	left := 0
+	emptied := make(map[string]bool)
+	defer func() { printRehomeRemains(out, emptied) }()
 	for _, move := range plan.moves {
 		if move.root == "" {
 			continue
 		}
 		result, mErr := applyRehomeMove(ctx, move, keepSource)
+		if result.Removed > 0 {
+			emptied[move.origin] = true
+		}
 		if mErr != nil {
 			return fmt.Errorf("rehome: stopped; every conversation is still complete in at least one database, so run the command again: %w", mErr)
 		}
@@ -83,6 +88,17 @@ func runRehome(cmd *cobra.Command, plan rehomePlan, apply, keepSource bool) erro
 	}
 	_, err := fmt.Fprintln(out, "mode=apply complete")
 	return err
+}
+
+// printRehomeRemains says where moved text can still be read from the disk.
+func printRehomeRemains(out io.Writer, sources map[string]bool) {
+	if len(sources) == 0 {
+		return
+	}
+	for _, source := range slices.Sorted(maps.Keys(sources)) {
+		fmt.Fprintf(out, "WARNING: %q still holds the moved text in free pages, until 'acm --db %q scrub --apply' or a VACUUM runs there.\n", source, source)
+	}
+	fmt.Fprintln(out, "WARNING: offloaded files that were moved are deleted from the source, but not overwritten.")
 }
 
 func printRehomePlan(out io.Writer, plan rehomePlan) int {

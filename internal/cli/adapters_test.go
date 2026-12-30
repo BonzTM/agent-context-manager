@@ -71,7 +71,7 @@ func TestHookInjectsSummaryOnlyMatchWithExpandGuidance(t *testing.T) {
 		_ = db.Close()
 		t.Fatalf("migrate: %v", migrationErr)
 	}
-	sq := store.NewSQLite(db, clock)
+	sq := store.NewSQLite(db, core.SystemClock{})
 	conversation, err := sq.EnsureConversation(ctx, core.ConversationInput{Agent: core.AgentClaude, SessionID: "prior"})
 	if err != nil {
 		_ = db.Close()
@@ -109,7 +109,7 @@ func TestHookInjectsSummaryOnlyMatchWithExpandGuidance(t *testing.T) {
 
 func TestRecallFlagBounds(t *testing.T) {
 	options := &hookOptions{agentStr: "codex", event: agents.EventUserPromptSubmit, recall: agents.MaxRecallFlag + 1}
-	if _, _, err := options.validateAndRead(strings.NewReader(`{}`), nil); err == nil || !strings.Contains(err.Error(), "between 0 and") {
+	if _, err := options.validate(); err == nil || !strings.Contains(err.Error(), "between 0 and") {
 		t.Fatalf("invalid recall limit error = %v", err)
 	}
 }

@@ -15,9 +15,9 @@ import (
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
-// maxIngestBytes bounds one payload. It is far above a real turn, and keeps a
-// runaway producer from exhausting the memory.
-const maxIngestBytes = 64 << 20
+// maxStdinBytes bounds one payload of acm ingest and acm hook. It is far above a
+// real turn, and keeps a runaway producer from exhausting the memory.
+const maxStdinBytes = 64 << 20
 
 // ingestPayload is the JSON acm ingest reads from stdin. It is the generic
 // ingestion entrypoint the agent hook adapters pipe captured messages into.
@@ -156,7 +156,7 @@ func newIngestCmd(a *app) *cobra.Command {
 }
 
 func runIngest(cmd *cobra.Command, a *app, asJSON bool) error {
-	raw, err := readBounded(cmd.InOrStdin(), maxIngestBytes)
+	raw, err := readBounded(cmd.InOrStdin(), maxStdinBytes)
 	if err != nil {
 		return err
 	}

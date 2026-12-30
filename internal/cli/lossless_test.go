@@ -8,12 +8,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // runACM executes the root command with args and a fixed db, returning stdout.
 func runACM(t *testing.T, dbPath, stdin string, args ...string) string {
 	t.Helper()
-	root := newRootCmd()
+	return runRoot(t, newRootCmd(), dbPath, stdin, args...)
+}
+
+func runRoot(t *testing.T, root *cobra.Command, dbPath, stdin string, args ...string) string {
+	t.Helper()
 	var out, logs bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&logs)

@@ -80,12 +80,12 @@ func (options *hookOptions) bindFlags(cmd *cobra.Command) {
 }
 
 func (options *hookOptions) run(a *app, cmd *cobra.Command, args []string) error {
-	receivedAt := clock.Now() // before any lock wait, so parallel hooks keep their order
-	agent, payload, err := options.validateAndRead(cmd.InOrStdin(), args)
+	receivedAt := a.clock.Now() // before any lock wait, so parallel hooks keep their order
+	agent, err := options.validate()
 	if err != nil {
 		return err
 	}
-	output, err := options.handle(cmd.Context(), a, agent, payload, receivedAt)
+	output, err := options.readAndHandle(cmd, a, agent, args, receivedAt)
 	if err != nil {
 		// A host shows a failing hook to the user or stops its work, so acm keeps
 		// the failure for `acm doctor` and exits normally.
@@ -99,6 +99,14 @@ func (options *hookOptions) run(a *app, cmd *cobra.Command, args []string) error
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), output)
 	return err
+}
+
+func (options *hookOptions) readAndHandle(cmd *cobra.Command, a *app, agent core.Agent, args []string, receivedAt time.Time) (string, error) {
+	payload, err := hookPayload(cmd.InOrStdin(), args)
+	if err != nil {
+		return "", hookFailure{stage: "payload", err: err}
+	}
+	return options.handle(cmd.Context(), a, agent, payload, receivedAt)
 }
 
 // handle processes one event and returns what the host must read. The output is
@@ -135,22 +143,18 @@ func (options *hookOptions) handle(ctx context.Context, a *app, agent core.Agent
 	return output, nil
 }
 
-func (options *hookOptions) validateAndRead(stdin io.Reader, args []string) (core.Agent, []byte, error) {
+func (options *hookOptions) validate() (core.Agent, error) {
 	agent := core.Agent(options.agentStr)
 	if !agent.Valid() {
-		return agent, nil, fmt.Errorf("hook: invalid --agent %q", options.agentStr)
+		return agent, fmt.Errorf("hook: invalid --agent %q", options.agentStr)
 	}
 	if options.event == "" {
-		return agent, nil, errors.New("hook: --event is required")
+		return agent, errors.New("hook: --event is required")
 	}
 	if options.recall < 0 || options.recall > agents.MaxRecallFlag {
-		return agent, nil, fmt.Errorf("hook: --recall must be between 0 and %d", agents.MaxRecallFlag)
+		return agent, fmt.Errorf("hook: --recall must be between 0 and %d", agents.MaxRecallFlag)
 	}
-	payload, err := hookPayload(stdin, args)
-	if err != nil {
-		return agent, nil, fmt.Errorf("hook: read payload: %w", err)
-	}
-	return agent, payload, nil
+	return agent, nil
 }
 
 func (options *hookOptions) handleRecall(ctx context.Context, a *app, sq *store.SQLite, capture agents.HookCapture) (string, error) {
@@ -197,9 +201,5 @@ func hookPayload(stdin io.Reader, args []string) ([]byte, error) {
 	if len(args) == 1 {
 		return []byte(args[0]), nil
 	}
-	payload, err := io.ReadAll(stdin)
-	if err != nil {
-		return nil, fmt.Errorf("hook: read payload: %w", err)
-	}
-	return payload, nil
+	return readBounded(stdin, maxStdinBytes)
 }

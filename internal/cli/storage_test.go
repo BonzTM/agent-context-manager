@@ -232,13 +232,13 @@ func TestBackfillReadsReducedPayloads(t *testing.T) {
 	raw := h.payload(map[string]any{"prompt": prompt})
 	message := fmt.Sprintf(`{"agent":"claude-code","session_id":"s1","messages":[
 		{"role":"user","content":%q,"external_id":"p1:input:0","event_at":%q,"raw":%q}]}`, prompt, first, raw)
-	runACM(t, h.db, message, "ingest")
+	h.acm(message, "ingest")
 	if stored := queryStrings(t, h.db, "SELECT raw FROM messages"); strings.Contains(stored[0], "long prompt") || !strings.Contains(stored[0], "_acm_omitted") {
 		t.Fatalf("raw = %s", stored[0])
 	}
-	if again := runACM(t, h.db, message, "ingest"); !strings.Contains(again, "appended 0, deduped 1") {
+	if again := h.acm(message, "ingest"); !strings.Contains(again, "appended 0, deduped 1") {
 		t.Fatalf("replay = %q", again)
 	}
-	runACM(t, h.db, "", "backfill", "--apply")
+	h.acm("", "backfill", "--apply")
 	h.assertOrder("user "+prompt, "assistant lost text")
 }

@@ -26,7 +26,7 @@ func (h *hostSession) remember(session, role, text string) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	runACM(h.t, h.db, string(payload), "ingest")
+	h.acm(string(payload), "ingest")
 }
 
 // ask sends a prompt through the prompt event of the host and returns the text
@@ -184,7 +184,7 @@ func TestRecallNeverShowsToolOutput(t *testing.T) {
 	if got := h.ask("p1", quotaPrompt); got != "" {
 		t.Fatalf("tool output was injected: %q", got)
 	}
-	if got := runACM(t, h.db, "", "grep", "zircon"); !strings.Contains(got, "forty tenants") {
+	if got := h.acm("", "grep", "zircon"); !strings.Contains(got, "forty tenants") {
 		t.Fatalf("acm grep lost the tool output: %q", got)
 	}
 }
@@ -248,7 +248,7 @@ func TestOpenCodeRecall(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return decodeOpenCodePlan(t, runACM(t, h.db, string(body), "opencode-context")).RecallText
+		return decodeOpenCodePlan(t, h.acm(string(body), "opencode-context")).RecallText
 	}
 	h.remember(h.session, "user", quotaPrompt)
 	first := plan(quotaPrompt)
@@ -265,14 +265,14 @@ func TestOpenCodeRecall(t *testing.T) {
 	}
 	automated := `{"agent":"opencode","session_id":"s1","messages":[{"role":"user","content":"zircon quota shard","external_id":"auto","origin":"automation"}]}`
 	h.clock.Advance(1_000_000_000)
-	runACM(t, h.db, automated, "ingest")
+	h.acm(automated, "ingest")
 	if got := plan("zircon quota shard"); got != "" {
 		t.Fatalf("an automated prompt got %q", got)
 	}
 	h.exec("DROP TABLE recall_injections")
 	h.remember(h.session, "user", quotaPrompt+" ")
 	body := fmt.Sprintf(`{"session_id":%q,"prompt":%q}`, h.session, quotaPrompt)
-	if got := decodeOpenCodePlan(t, runACM(t, h.db, body, "opencode-context")); got.Version != 1 || got.RecallText != "" {
+	if got := decodeOpenCodePlan(t, h.acm(body, "opencode-context")); got.Version != 1 || got.RecallText != "" {
 		t.Fatalf("a failed recall broke the plan: %+v", got)
 	}
 }
