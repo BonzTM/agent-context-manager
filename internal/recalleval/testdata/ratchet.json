@@ -1,0 +1,22 @@
+{
+  "tune": {
+    "corpus_sha256": "1508a89ee1883f279ec6aea04b323bc051ea331adc01263e3e7e73de8b980da6",
+    "live_duplicates": 0,
+    "repeats": 0,
+    "false_injections": 0,
+    "useful_items": 17,
+    "items": 25,
+    "facts_found": 25,
+    "facts_needed": 35
+  },
+  "heldout": {
+    "corpus_sha256": "2c62aa3526ad2bc9b319c286f99d08f7a33686f0e3ecae6c18379c0dcf688c91",
+    "live_duplicates": 0,
+    "repeats": 0,
+    "false_injections": 0,
+    "useful_items": 11,
+    "items": 14,
+    "facts_found": 14,
+    "facts_needed": 27
+  }
+}

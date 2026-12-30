@@ -26,6 +26,7 @@ const (
 	buildTimeout = 5 * time.Minute
 	maxParallel  = 8
 	baselineFile = "testdata/baseline.json"
+	ratchetFile  = "testdata/ratchet.json"
 )
 
 var (
@@ -79,6 +80,28 @@ func TestRecallEvaluation(t *testing.T) {
 	}
 	t.Logf("p95 process time in ms on this machine:\n%s", encode(t, result.LatencyP95))
 	judge(t, gate, passed)
+	checkRatchet(t, result)
+}
+
+// checkRatchet keeps what the accepted build reached, also while the gate is not
+// enforced. A pass here is no pass of the gate.
+func checkRatchet(t *testing.T, result baseline) {
+	t.Helper()
+	recorded := readJSON[map[string]recalleval.Ratchet](t, ratchetFile)
+	for _, split := range splits() {
+		ratchet := recorded[split]
+		if err := ratchet.Validate(); err != nil {
+			t.Fatalf("%s: %s: %v", ratchetFile, split, err)
+		}
+		if ratchet.Corpus != result.Splits[split].Corpus {
+			t.Fatalf("the %s corpus changed after the ratchet was recorded; see docs/recall-evaluation.md", split)
+		}
+		for _, check := range ratchet.Check(result.Splits[split].Current) {
+			if !check.Pass {
+				t.Errorf("recall got worse on the %s split: %s", split, check.FailureText(split == "heldout"))
+			}
+		}
+	}
 }
 
 func judge(t *testing.T, gate recalleval.Gate, passed bool) {

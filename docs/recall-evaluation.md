@@ -60,8 +60,10 @@ What the numbers show:
 
 - **Precision is the gain.** Recall no longer repeats, no longer echoes the live
   context, and stays silent when a prompt needs nothing.
-- **Coverage is the cost.** A strict floor misses facts that 1.4.0 found by injecting
-  five items for almost every prompt.
+- **Coverage is the cost.** On the held-out split, recall finds fewer needed facts than
+  1.4.0: 14 instead of 18 of 27. A strict floor misses facts that 1.4.0 found by
+  injecting five items for almost every prompt. In exchange there is far less noise:
+  11 of 14 injected items are useful, and in 1.4.0 it was 17 of 152.
 - **Tool output is out of reach by design.** Recall never injects it, so 4 of the 35
   and 2 of the 27 needed facts cannot be found. They stay in the count.
 - **Facts after a compaction** also come from the
@@ -113,6 +115,20 @@ The thresholds are data in `internal/recalleval/testdata/gate.json`.
 
 Each run also grades an oracle that knows the labels. The oracle must pass, which
 proves that the corpus permits a perfect result.
+
+### The ratchet
+
+`internal/recalleval/testdata/ratchet.json` records what the present build reached on
+both splits. `make verify` fails when a build is worse on one of the five measures of
+the gate, also while the gate is not enforced.
+
+**The ratchet protects a result. It is not a pass of the gate**, and it does not say
+that the result is good. The held-out record holds the 14 of 27 facts that fail the
+gate.
+
+- For the held-out split, a failure names only the measure.
+- When a change improves a measure, raise the record in the same change. Never lower
+  it to make a build pass.
 
 ### Tune and held-out
 
@@ -178,7 +194,8 @@ host cuts it. The adapter for OpenCode repeats `applyPlan` of
    `go build -o /tmp/acm-baseline ./cmd/acm`.
 4. Record it:
    `make recall-eval RECALL_ARGS='-acm=/tmp/acm-baseline -record="1.4.0 (690d250)"'`.
-5. Update the tables in this document.
+5. Record the new corpus digests and results in `ratchet.json`.
+6. Update the tables in this document.
 
 ### Limits
 
@@ -186,10 +203,10 @@ host cuts it. The adapter for OpenCode repeats `applyPlan` of
   Use the results to compare builds, not to predict the experience of a user.
 - **The categories are small.** A category with three prompts shows a defect, not a
   rate.
-- **The clock is real.** `internal/cli` reads an unexported `clock` variable, so a
-  test in another package cannot set it. Every message is therefore minutes old at
-  most, and the age part of the ranking is constant. To test age, `internal/cli`
-  needs an exported entry point that accepts a `core.Clock`.
+- **The clock is real.** The replay starts the released program, which always uses the
+  system clock. Every message is therefore minutes old at most, and the age part of
+  the ranking is constant. To test age, `internal/cli` needs an exported entry point
+  that accepts a `core.Clock`, for a program that only the test builds.
 - No model reads the text. The evaluation measures what arrives, not what helps.
 
 ## Rules and constants
