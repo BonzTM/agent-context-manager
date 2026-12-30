@@ -73,7 +73,7 @@ func TestTermSnippetEqualsFTS5(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := []string{"alpha", "Beta", "gamma.", "Émile", "x_y", "beta:", "delta", "one", "two", "(three)", "four\n", "five.  ", "—", "alpha,beta", "1.5", "日本"}
-	random := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: reproducible test data.
+	random := rand.New(rand.NewPCG(1, 2))
 	for range 400 {
 		var text strings.Builder
 		for range random.IntN(60) {
