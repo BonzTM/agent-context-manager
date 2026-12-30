@@ -72,6 +72,7 @@ vet: ## Run go vet.
 	go vet ./...
 
 test: ## Run all tests.
+	@command -v bun >/dev/null || echo "WARNING: bun is not on PATH; the OpenCode plugin replay tests do not run"
 	go test ./...
 
 race: ## Run all tests with the race detector.
