@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
@@ -72,16 +72,21 @@ func equalColumns(columns []string) string {
 }
 
 // copyMessages inserts the messages the target lacks. When both databases hold
-// part of the session, it renumbers the union by capture time.
+// part of the session, it renumbers the union by the time each message occurred.
 func (r *rehomer) copyMessages(ctx context.Context, tx *sql.Tx, id string) (inserted int64, merged bool, err error) {
-	existing, err := listOrdered(ctx, tx, "SELECT id, created_at FROM target.messages WHERE conversation_id = ? ORDER BY seq", id)
+	if err = completeMeta(ctx, tx, id); err != nil {
+		return 0, false, err
+	}
+	existing, err := listOrder(ctx, tx, rehomeTarget, id)
 	if err != nil {
 		return 0, false, err
 	}
-	missing, err := listOrdered(ctx, tx, `SELECT id, created_at FROM main.messages s WHERE conversation_id = ?
-AND NOT EXISTS (SELECT 1 FROM target.messages t WHERE t.id = s.id) ORDER BY seq`, id)
-	if err != nil || len(missing) == 0 {
-		return 0, len(existing) > 0, err
+	source, err := listOrder(ctx, tx, rehomeSource, id)
+	if err != nil {
+		return 0, false, err
+	}
+	if !hasMissing(existing, source) {
+		return 0, len(existing) > 0, r.copyCompactions(ctx, tx, id, len(existing) > 0)
 	}
 	if err = prepareIndex(ctx, tx, id); err != nil {
 		return 0, false, err
@@ -99,7 +104,7 @@ AND NOT EXISTS (SELECT 1 FROM target.messages t WHERE t.id = s.id) ORDER BY seq`
 	if err != nil {
 		return 0, true, err
 	}
-	return inserted, true, renumber(ctx, tx, id, interleave(existing, missing))
+	return inserted, true, renumber(ctx, tx, id, interleave(existing, source))
 }
 
 // prepareIndex readies the target for new messages. Its triggers index them, but
@@ -148,49 +153,139 @@ func queuePayloads(ctx context.Context, tx *sql.Tx, id string) error {
 	return setMetaInt(ctx, tx, rehomeTarget, rawEndKey, last+count)
 }
 
-// orderedMessage is the part of a message that decides its merged position.
-type orderedMessage struct {
-	id      string
-	created time.Time
+// completeMeta fills what the target does not know about messages that both
+// databases hold. The target's own values win, as they do when a message is
+// reported twice to one database. Event times must be complete before ordering.
+func completeMeta(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO target.message_meta (message_id, conversation_id, origin, agent_id, turn_id, event_at)
+SELECT s.message_id, s.conversation_id, s.origin, s.agent_id, s.turn_id, s.event_at
+FROM main.message_meta s JOIN target.messages t ON t.id = s.message_id WHERE s.conversation_id = ?
+ON CONFLICT (message_id) DO UPDATE SET
+  origin = CASE WHEN origin = 'unknown' THEN excluded.origin ELSE origin END,
+  agent_id = CASE WHEN agent_id = '' THEN excluded.agent_id ELSE agent_id END,
+  turn_id = CASE WHEN turn_id = '' THEN excluded.turn_id ELSE turn_id END,
+  event_at = CASE WHEN event_at = '' THEN excluded.event_at ELSE event_at END`, id)
+	if err != nil {
+		return fmt.Errorf("store: complete message metadata: %w", err)
+	}
+	return nil
 }
 
-func listOrdered(ctx context.Context, tx *sql.Tx, query, id string) ([]orderedMessage, error) {
+// copyCompactions moves compactions when no message moves with them. Their
+// boundaries use the source's numbering, and the caller resets boundaries only
+// after it has added messages or summaries.
+func (r *rehomer) copyCompactions(ctx context.Context, tx *sql.Tx, id string, merged bool) error {
+	if !merged {
+		return nil
+	}
+	added, err := r.insertMissing(ctx, tx, "host_compactions", id)
+	if err != nil || added == 0 {
+		return err
+	}
+	return resetBoundaries(ctx, tx, id)
+}
+
+// listOrder returns the messages that one database holds, in its own order, with
+// the time each occurred. That is the host's event time, or else the capture time,
+// as for messages that are appended. Times are parsed, because their text differs
+// in precision and zone.
+func listOrder(ctx context.Context, tx *sql.Tx, schema, id string) ([]orderRow, error) {
+	query := strings.ReplaceAll(`SELECT m.id, m.seq, m.created_at, COALESCE(mm.event_at, '')
+FROM {schema}.messages m LEFT JOIN {schema}.message_meta mm ON mm.message_id = m.id
+WHERE m.conversation_id = ? ORDER BY m.seq`, "{schema}", schema)
 	rows, err := tx.QueryContext(ctx, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("store: list message order: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var messages []orderedMessage
+	var out []orderRow
 	for rows.Next() {
-		var message orderedMessage
-		var created string
-		if sErr := rows.Scan(&message.id, &created); sErr != nil {
+		row, sErr := scanOrderRow(rows)
+		if sErr != nil {
 			return nil, fmt.Errorf("store: scan message order: %w", sErr)
 		}
-		if message.created, err = parseTime(created); err != nil {
-			return nil, err
-		}
-		messages = append(messages, message)
+		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: iterate message order: %w", err)
 	}
-	return messages, nil
+	return out, nil
 }
 
-// interleave merges two sequences by capture time. It never reorders messages
-// within one sequence, because each database recorded its own turn order.
-func interleave(first, second []orderedMessage) []string {
-	merged := make([]string, 0, len(first)+len(second))
-	for len(first) > 0 && len(second) > 0 {
-		if second[0].created.Before(first[0].created) {
-			merged, second = append(merged, second[0].id), second[1:]
-		} else {
-			merged, first = append(merged, first[0].id), first[1:]
+func messageSet(rows []orderRow) map[string]bool {
+	set := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		set[row.id] = true
+	}
+	return set
+}
+
+func hasMissing(target, source []orderRow) bool {
+	held := messageSet(target)
+	return slices.ContainsFunc(source, func(row orderRow) bool { return !held[row.id] })
+}
+
+// interleave merges the order of two databases by time. Neither side is
+// reordered, because each recorded its own turn order. Messages that both hold
+// therefore divide the sides into sections, and only sections are merged. At
+// equal times the target comes first. If the sides disagree on the order of
+// shared messages, the target decides.
+func interleave(target, source []orderRow) []string {
+	inTarget, inSource := messageSet(target), messageSet(source)
+	merged := make([]string, 0, len(target)+len(source))
+	placed := make(map[string]bool, len(inTarget))
+	var section []orderRow // target messages since the last shared one
+	next := 0
+	for _, row := range target {
+		if !inSource[row.id] {
+			section = append(section, row)
+			continue
+		}
+		var pending []orderRow
+		if !placed[row.id] {
+			pending, next = sourceSection(source, next, row.id, inTarget, placed)
+		}
+		merged = append(mergeSections(merged, section, pending), row.id)
+		section = nil
+	}
+	var rest []orderRow
+	for _, row := range source[next:] {
+		if !inTarget[row.id] {
+			rest = append(rest, row)
 		}
 	}
-	for _, message := range slices.Concat(first, second) {
-		merged = append(merged, message.id)
+	return mergeSections(merged, section, rest)
+}
+
+// sourceSection returns the source's own messages from next up to the shared
+// message id, and the index after it. It marks the shared messages it passes.
+func sourceSection(source []orderRow, next int, id string, inTarget, placed map[string]bool) ([]orderRow, int) {
+	var section []orderRow
+	for ; next < len(source); next++ {
+		row := source[next]
+		if !inTarget[row.id] {
+			section = append(section, row)
+			continue
+		}
+		placed[row.id] = true
+		if row.id == id {
+			return section, next + 1
+		}
+	}
+	return section, next
+}
+
+func mergeSections(merged []string, target, source []orderRow) []string {
+	for len(target) > 0 && len(source) > 0 {
+		if source[0].at.Before(target[0].at) {
+			merged, source = append(merged, source[0].id), source[1:]
+		} else {
+			merged, target = append(merged, target[0].id), target[1:]
+		}
+	}
+	for _, row := range slices.Concat(target, source) {
+		merged = append(merged, row.id)
 	}
 	return merged
 }
@@ -245,14 +340,31 @@ OR EXISTS (SELECT 1 FROM main.context_items WHERE conversation_id = ?1)`, id)
 }
 
 // resetBoundaries finds each compaction's boundary again after a merge gave the
-// messages new sequence numbers: the last message captured before it started.
+// messages new sequence numbers: the last message that occurred before it started.
 func resetBoundaries(ctx context.Context, tx *sql.Tx, id string) error {
-	_, err := tx.ExecContext(ctx, `
-UPDATE target.host_compactions AS c SET boundary_seq = COALESCE((SELECT MAX(m.seq) FROM target.messages m
-  WHERE m.conversation_id = c.conversation_id AND unixepoch(m.created_at, 'subsec') * 1000 <= c.epoch), 0)
-WHERE c.conversation_id = ?`, id)
+	messages, err := listOrder(ctx, tx, rehomeTarget, id)
 	if err != nil {
-		return fmt.Errorf("store: reset compaction boundaries: %w", err)
+		return err
+	}
+	epochs, err := queryStrings(ctx, tx, "SELECT epoch FROM target.host_compactions WHERE conversation_id = ?", id)
+	if err != nil {
+		return err
+	}
+	for _, text := range epochs {
+		epoch, pErr := strconv.ParseInt(text, 10, 64)
+		if pErr != nil {
+			return fmt.Errorf("store: read compaction epoch: %w", pErr)
+		}
+		boundary := int64(0)
+		for _, message := range messages {
+			if message.at.UnixMilli() <= epoch { // an epoch is a start in Unix milliseconds
+				boundary = message.seq
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE target.host_compactions SET boundary_seq = ? WHERE conversation_id = ? AND epoch = ?",
+			boundary, id, epoch); err != nil {
+			return fmt.Errorf("store: reset compaction boundaries: %w", err)
+		}
 	}
 	return nil
 }
