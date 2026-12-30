@@ -10,6 +10,7 @@ import (
 type valueForm struct {
 	quoted bool // inside quotes, or a JSON string
 	env    bool // NAME=value with an upper-case name and no spaces
+	block  bool // a YAML block of several lines
 	code   bool // the right side of a := declaration
 }
 
@@ -31,7 +32,7 @@ var inertWords = map[string]bool{
 }
 
 func likelySecret(kind keyKind, value string, form valueForm) bool {
-	if strings.TrimSpace(value) == "" || isRedacted(value) || isReference(value) || inertWords[strings.ToLower(value)] {
+	if strings.TrimSpace(value) == "" || isRedacted(value) || (isReference(value) && !form.block) || inertWords[strings.ToLower(value)] {
 		return false
 	}
 	if kind == keyWeak {
@@ -122,9 +123,18 @@ func namesSecret(name string) bool {
 	}
 }
 
+// notRandom are characters that no token contains.
+const notRandom = " \t\r\n(){}<>"
+
 // looksRandom is the extra evidence a weak name needs.
 func looksRandom(value string) bool {
-	if len(value) < minWeakSecret || strings.ContainsAny(value, " \t\n(){}<>") || looksLikePath(value) {
+	if len(value) < minWeakSecret || strings.ContainsAny(value, notRandom) {
+		return false
+	}
+	if len(value) >= maxWeakScan-1 {
+		return true
+	}
+	if looksLikePath(value) {
 		return false
 	}
 	letters := strings.IndexFunc(value, unicode.IsLetter) >= 0

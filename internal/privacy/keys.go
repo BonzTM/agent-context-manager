@@ -20,6 +20,7 @@ const (
 )
 
 const (
+	// maxKeyLength is the part of a longer name that decides: its end.
 	maxKeyLength     = 128
 	minNumericSecret = 4
 )
@@ -32,7 +33,8 @@ var secretSuffixes = []string{
 // classifyKey grades a member name, variable name, header name or flag name.
 func classifyKey(key string) keyKind {
 	key = strings.TrimRight(key, "0123456789_-.")
-	if len(key) < 3 || len(key) > maxKeyLength || !plausibleSuffix(key) {
+	key = keySuffix(key)
+	if len(key) < 3 || !plausibleSuffix(key) {
 		return keyNone
 	}
 	words := splitWords(key)
@@ -82,6 +84,8 @@ func classifyKey(key string) keyKind {
 	return keyNone
 }
 
+func keySuffix(key string) string { return key[max(0, len(key)-maxKeyLength):] }
+
 // plausibleSuffix rejects most names on their final letters, before any
 // allocation; the scanner asks about every colon and equals sign in the text.
 func plausibleSuffix(key string) bool {
@@ -119,7 +123,7 @@ func classifyKeyWord(key string, words []string) keyKind {
 		"shared", "preshared", "service", "deploy", "license", "webhook", "admin",
 		"subscription", "storage", "session", "signature", "hmac", "jwt", "client":
 		return keyStrong
-	case "primary", "foreign", "public", "cache", "sort", "partition", "index", "registry", "map", "row", "object":
+	case "idempotency", "primary", "foreign", "public", "cache", "sort", "partition", "index", "registry", "map", "row", "object":
 		return keyNone
 	}
 	if key == strings.ToUpper(key) {

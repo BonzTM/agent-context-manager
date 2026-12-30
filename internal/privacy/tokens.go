@@ -11,6 +11,18 @@ type tokenShape struct {
 	class, body string
 	gates       []string
 	accept      func(string) bool
+	// embedded marks a form that random base64 can contain, so nothing of that
+	// alphabet may stand before it. near lists words of which one must occur in the
+	// text, for a form that other identifiers share.
+	embedded bool
+	near     []string
+}
+
+func (shape tokenShape) boundary() string {
+	if shape.embedded {
+		return `(?:^|[^A-Za-z0-9+/_-]|\\[nrt])`
+	}
+	return boundary
 }
 
 // base64PEM is the encoded form of "-----BEGIN ".
@@ -18,30 +30,35 @@ const base64PEM = "LS0tLS1CRUdJTi"
 
 func tokenShapes() []tokenShape {
 	return []tokenShape{
-		{classPrivateKey, `(` + base64PEM + `[A-Za-z0-9+/=]{20,}(?:(?:\s|\\+[nrt])+[A-Za-z0-9+/=]{20,})*)`, []string{base64PEM}, encodesPrivateKey},
-		{classPrivateKey, `\\*"(?:d|k|p|q|dp|dq|qi)\\*"\s*:\s*\\*"([A-Za-z0-9_-]{20,})`, []string{`"kty"`, `\"kty\`}, nil},
-		{classAWS, `(?:AKIA|ASIA)[A-Z0-9]{16}\b`, []string{"AKIA", "ASIA"}, nil},
-		{classGitHub, `(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})`, []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, nil},
-		{classGitLab, `(?:gl(?:pat|dt|rt|rtr|ptt|cbt|soat|ft|imt|agent|oas|ffct)-[A-Za-z0-9_.=-]{16,}|GR1348941[A-Za-z0-9_-]{16,})`, []string{"gl", "GR1348941"}, nil},
-		{classNPM, `npm_[A-Za-z0-9]{20,}`, []string{"npm_"}, nil},
-		{classGoogle, `(?:AIza[A-Za-z0-9_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,})`, []string{"AIza", "GOCSPX-", "ya29."}, nil},
-		{classSlack, `(?:xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|hooks\.slack\.com\\*/(?:services|workflows|triggers)\\*/[A-Za-z0-9/\\_-]{16,})`, []string{"xox", "xapp-", "hooks.slack.com"}, nil},
-		{classVault, `hv[sbr]\.[A-Za-z0-9_-]{16,}`, []string{"hvs.", "hvb.", "hvr."}, nil},
-		{classCeph, `AQ[A-Za-z0-9+/]{10,}={1,2}`, []string{"AQ"}, nil},
-		{classJWT, `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`, []string{"eyJ"}, nil},
+		{classPrivateKey, `(` + base64PEM + `[A-Za-z0-9+/=]{20,}(?:(?:\s|\\+[nrt])+[A-Za-z0-9+/=]{20,})*)`, []string{base64PEM}, encodesPrivateKey, false, nil},
+		{classPrivateKey, `\\*"(?:d|k|p|q|dp|dq|qi)\\*"\s*:\s*\\*"([A-Za-z0-9_-]{20,})`, []string{`"kty"`, `\"kty\`}, nil, false, nil},
+		{classAWS, `(?:AKIA|ASIA)[A-Z0-9]{16}\b`, []string{"AKIA", "ASIA"}, nil, false, nil},
+		{classGitHub, `(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})`, []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, nil, false, nil},
+		{classGitLab, `(?:gl(?:pat|dt|rt|rtr|ptt|cbt|soat|ft|imt|agent|oas|ffct)-[A-Za-z0-9_.=-]{16,}|GR1348941[A-Za-z0-9_-]{16,})`, []string{"gl", "GR1348941"}, nil, false, nil},
+		{classNPM, `npm_[A-Za-z0-9]{20,}`, []string{"npm_"}, nil, false, nil},
+		{classGoogle, `(?:AIza[A-Za-z0-9_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,})`, []string{"AIza", "GOCSPX-", "ya29."}, nil, false, nil},
+		{classSlack, `(?:xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|hooks\.slack\.com\\*/(?:services|workflows|triggers)\\*/[A-Za-z0-9/\\_-]{16,})`, []string{"xox", "xapp-", "hooks.slack.com"}, nil, false, nil},
+		{classVault, `hv[sbr]\.[A-Za-z0-9_-]{16,}`, []string{"hvs.", "hvb.", "hvr."}, nil, false, nil},
+		{classCeph, `AQ[A-Za-z0-9+/]{10,}={1,2}`, []string{"AQ"}, nil, true, nil},
+		{classJWT, `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`, []string{"eyJ"}, nil, false, nil},
 		prefixedTokens(),
-		{classAPIToken, `[0-9]{8,10}:(AA[A-Za-z0-9_-]{30,})`, []string{":AA"}, nil},
-		{classAPIToken, `(?:discord|discordapp)\.com\\*/api\\*/(?:v[0-9]+\\*/)?webhooks\\*/[0-9]+\\*/([A-Za-z0-9_-]{20,})`, []string{"webhooks"}, nil},
-		{classAPIToken, `webhook\.office\.com\\*/([A-Za-z0-9/\\@_-]{32,})`, []string{"webhook.office.com"}, nil},
-		{classAPIToken, `sig=([A-Za-z0-9%+/_-]{24,}=*)`, []string{"sig="}, hasDigit},
-		{classAPIToken, `X-(?:Amz|Goog)-Signature=([0-9a-f]{20,})`, []string{"-Signature="}, nil},
-		{classAPIToken, `[A-Za-z0-9_~.]{3}8Q~[A-Za-z0-9_~.-]{31,}`, []string{"8Q~"}, nil},
-		{classAPIToken, `[0-9a-f]{32}-us[0-9]{1,2}\b`, []string{"-us"}, nil},
-		{classAPIToken, `[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{40,}`, []string{".atlasv1."}, nil},
-		{classCredential, `\$(?:2[abxy]|[156y]|apr1|argon2(?:id|i|d))\$[A-Za-z0-9./$=,+-]{20,}`, []string{"$2", "$1$", "$5$", "$6$", "$y$", "$apr1$", "$argon2"}, nil},
+		{classAPIToken, `(EAAA[A-Za-z0-9_-]{60})(?:[^A-Za-z0-9+/=_-]|$)`, []string{"EAAA"}, hasDigit, true, nil},
+		{classAPIToken, `ABSK[A-Za-z0-9+/=]{40,}`, []string{"ABSK"}, nil, true, nil},
+		{classAPIToken, `(key-[0-9a-f]{32})(?:[^A-Za-z0-9+/=_-]|$)`, []string{"key-"}, nil, true, []string{"mailgun", "Mailgun", "MAILGUN"}},
+		{classAPIToken, `(SK[0-9a-f]{32})(?:[^A-Za-z0-9+/=_-]|$)`, []string{"SK"}, nil, true, []string{"twilio", "Twilio", "TWILIO"}},
+		{classAPIToken, `(pul-[0-9a-f]{32,})`, []string{"pul-"}, nil, true, []string{"pulumi", "Pulumi", "PULUMI"}},
+		{classAPIToken, `[0-9]{8,10}:(AA[A-Za-z0-9_-]{30,})`, []string{":AA"}, nil, false, nil},
+		{classAPIToken, `(?:discord|discordapp)\.com\\*/api\\*/(?:v[0-9]+\\*/)?webhooks\\*/[0-9]+\\*/([A-Za-z0-9_-]{20,})`, []string{"webhooks"}, nil, false, nil},
+		{classAPIToken, `webhook\.office\.com\\*/([A-Za-z0-9/\\@_-]{32,})`, []string{"webhook.office.com"}, nil, false, nil},
+		{classAPIToken, `sig=([A-Za-z0-9%+/_-]{24,}=*)`, []string{"sig="}, hasDigit, false, nil},
+		{classAPIToken, `X-(?:Amz|Goog)-Signature=([0-9a-f]{20,})`, []string{"-Signature="}, nil, false, nil},
+		{classAPIToken, `[A-Za-z0-9_~.]{3}8Q~[A-Za-z0-9_~.-]{31,}`, []string{"8Q~"}, nil, false, nil},
+		{classAPIToken, `[0-9a-f]{32}-us[0-9]{1,2}\b`, []string{"-us"}, nil, false, nil},
+		{classAPIToken, `[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{40,}`, []string{".atlasv1."}, nil, false, nil},
+		{classCredential, `\$(?:2[abxy]|[156y]|apr1|argon2(?:id|i|d))\$[A-Za-z0-9./$=,+-]{20,}`, []string{"$2", "$1$", "$5$", "$6$", "$y$", "$apr1$", "$argon2"}, nil, false, nil},
 		{classBearer, `(?i:Bearer)[ \t]+([A-Za-z0-9._~+/=-]{12,})`, []string{"earer", "EARER"}, func(token string) bool {
 			return hasDigit(token) || len(token) >= 16
-		}},
+		}, false, nil},
 	}
 }
 
@@ -74,7 +91,6 @@ func prefixedTokens() tokenShape {
 		{"csk-", `[A-Za-z0-9]{20,}`},
 		{"lsv2_pt_", `[A-Za-z0-9_]{20,}`},
 		{"lsv2_sk_", `[A-Za-z0-9_]{20,}`},
-		{"ABSK", `[A-Za-z0-9+/=]{40,}`},
 		{"crsr_", `[A-Za-z0-9]{20,}`},
 		{"glsa_", word + `{20,}`},
 		{"glc_", `[A-Za-z0-9+/=_-]{20,}`},
@@ -114,10 +130,6 @@ func prefixedTokens() tokenShape {
 		{"dt0c01.", `[A-Z0-9]{20,}\.[A-Z0-9]{40,}`},
 		{"sq0csp-", word + `{20,}`},
 		{"sq0atp-", word + `{20,}`},
-		{"EAAA", word + `{50,}`},
-		{"pul-", hex + `{32,}`},
-		{"key-", hex + `{32}`},
-		{"SK", hex + `{32}`},
 		{"oy2", `[a-z0-9]{40,}`},
 		{"sha256~", word + `{40,}`},
 		{"PMAT-", `[A-Z0-9]{20,}`},
@@ -133,7 +145,7 @@ func prefixedTokens() tokenShape {
 		{"AKCp", `[A-Za-z0-9]{60,}`},
 		{"pnu_", `[a-z0-9]{30,}`},
 	}
-	shape := tokenShape{class: classAPIToken, gates: make([]string, 0, len(products))}
+	shape := tokenShape{class: classAPIToken, accept: notWords, gates: make([]string, 0, len(products))}
 	bodies := make([]string, 0, len(products))
 	for _, product := range products {
 		shape.gates = append(shape.gates, product.literal)
@@ -141,6 +153,16 @@ func prefixedTokens() tokenShape {
 	}
 	shape.body = "(?:" + strings.Join(bodies, "|") + ")"
 	return shape
+}
+
+// notWords rejects names such as sk-circle-fade-dot: a token has digits, capitals
+// or one unbroken part.
+func notWords(token string) bool {
+	if hasDigit(token) || token != strings.ToLower(token) {
+		return true
+	}
+	tail := token[strings.IndexAny(token, "-_.")+1:]
+	return !strings.ContainsAny(tail, "-_")
 }
 
 // encodesPrivateKey separates an encoded key from an encoded certificate.
@@ -155,33 +177,30 @@ func encodesPrivateKey(encoded string) bool {
 type commandShape struct {
 	gates []string
 	body  string
-	named bool // the first of two groups is a name that must read as a secret
 }
 
 func commandShapes() []commandShape {
 	const (
-		word  = `\\*["']?([^\s"'\\]+)`
+		word  = `\\*["']?([^\s"'\\-][^\s"'\\]*)`
 		same  = `[^\n|;]*?`
 		next  = `(?:[ \t]+|\\*["'],[ \t]*)`
 		quote = `\\*["']?`
-		name  = quote + `[^\s"'=,\\]*?([A-Za-z0-9_.-]+)` + quote
 	)
 	return []commandShape{
-		{[]string{"curl"}, `curl\b` + same + `[ \t](?:-u|--user|--proxy-user)[ =]*` + quote + `[^\s:"'\\]+:([^\s"'\\]+)`, false},
-		{[]string{"sshpass"}, `sshpass[ \t]+-p[ \t]*` + word, false},
-		{[]string{"mysql", "mariadb"}, `(?:mysql|mariadb)(?:-?(?:dump|admin))?[ \t]` + same + `-p([^\s"'\\]+)`, false},
-		{[]string{"redis-cli", "valkey-cli"}, `(?:redis|valkey)-cli\b` + same + next + `\\*["']?-a` + next + word, false},
-		{[]string{" login"}, `(?:docker|podman|nerdctl|helm|oras|az|buildah|skopeo|crane)\b` + same + `[ \t]login\b` + same + `[ \t]-p[ \t=]*` + word, false},
-		{[]string{"mongo"}, `mongo[a-z]*[ \t]` + same + `[ \t]?-p[ \t]+` + word, false},
-		{[]string{"ldap"}, `ldap[a-z]+[ \t]` + same + `[ \t]?-w[ \t]*` + word, false},
-		{[]string{"sudo"}, `(?:echo|printf)[ \t]+` + quote + `([^\s"'\\|]+)` + quote + `[ \t]*\|[ \t]*sudo[ \t]` + same + `(?:-S|--stdin)\b`, false},
-		{[]string{"pass:"}, `-pass(?:in|out)?` + quote + `,?[ \t]+` + quote + `pass:([^\s"'\\]+)`, false},
-		{[]string{"requirepass", "masterauth"}, `(?:requirepass|masterauth)[ \t]+` + word, false},
-		{[]string{"wd="}, `(?i:pwd)=([^\s;"'\\]+)[;"'\\]`, false},
-		{[]string{".pgpass"}, `[^\s:]+:(?:\*|[0-9]{2,5}):[^\s:]+:[^\s:]+:([^\s"'\\]+)`, false},
-		{[]string{"dentified", "DENTIFIED"}, `(?i:identified[ \t]+(?:with[ \t]+\S+[ \t]+)?by)[ \t]+\\*'([^'\\\n]+)`, false},
-		{[]string{"assword '", "ASSWORD '", `assword \'`, `ASSWORD \'`}, `(?i:password)[ \t]+\\*'([^'\\\n]+)\\*'`, false},
-		{[]string{"setx", "setenv", "set ", "EnvironmentVariable"}, `(?:setx|setenv|set[ \t]+-[a-zA-Z-]+|(?:config(?:ure)?|secret|env)[ \t]+set|SetEnvironmentVariable\()[ \t]+?` + name + `(?:[ \t]+|,[ \t]*)` + word, true},
-		{[]string{"setx", "setenv", "EnvironmentVariable"}, `(?:setx|setenv|SetEnvironmentVariable\()` + name + `(?:[ \t]+|,[ \t]*)` + word, true},
+		{[]string{"curl"}, `curl\b` + same + `[ \t](?:-u|--user|--proxy-user)[ =]*` + quote + `[^\s:"'\\]+:([^\s"'\\]+)`},
+		{[]string{"sshpass"}, `sshpass[ \t]+-p[ \t]*` + word},
+		{[]string{"mysql", "mariadb"}, `(?:mysql|mariadb)(?:-?(?:dump|admin))?[ \t]` + same + `-p([^\s"'\\]+)`},
+		{[]string{"redis-cli", "valkey-cli"}, `(?:redis|valkey)-cli\b` + same + next + `\\*["']?-a` + next + word},
+		{[]string{" login"}, `(?:docker|podman|nerdctl|helm|oras|az|buildah|skopeo|crane)\b` + same + `[ \t]login\b` + same + `[ \t]-p[ \t=]*` + word},
+		{[]string{"mongo"}, `mongo[a-z]*[ \t]` + same + `[ \t]?-p[ \t]+` + word},
+		{[]string{"ldap"}, `ldap[a-z]+[ \t]` + same + `[ \t]?-w[ \t]*` + word},
+		{[]string{"sudo"}, `(?:echo|printf)[ \t]+(?:-[neE]+[ \t]+|\\*'%s[^']*'[ \t]+|\\*"%s[^"]*"[ \t]+)?` + quote + `([^\s"'\\|]+)` + quote + `[ \t]*\|[ \t]*sudo[ \t]` + same + `(?:-S|--stdin)\b`},
+		{[]string{"pass:"}, `-pass(?:in|out)?` + quote + `,?[ \t]+` + quote + `pass:([^\s"'\\]+)`},
+		{[]string{"--from-literal"}, `create[ \t]+secret\b` + same + `--from-literal[= ]` + quote + `[^\s=]+=\\*["']?([^\s"'\\]+)`},
+		{[]string{"requirepass", "masterauth"}, `(?:requirepass|masterauth)[ \t]+` + word},
+		{[]string{"wd="}, `(?i:pwd)=([^\s;"'\\]+)[;"'\\]`},
+		{[]string{".pgpass"}, `[^\s:]+:(?:\*|[0-9]{2,5}):[^\s:]+:[^\s:]+:([^\s"'\\]+)`},
+		{[]string{"dentified", "DENTIFIED"}, `(?i:identified[ \t]+(?:with[ \t]+\S+[ \t]+)?by)[ \t]+\\*'([^'\\\n]+)`},
+		{[]string{"assword '", "ASSWORD '", `assword \'`, `ASSWORD \'`}, `(?i:password)[ \t]+\\*'([^'\\\n]+)\\*'`},
 	}
 }

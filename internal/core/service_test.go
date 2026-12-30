@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,4 +244,31 @@ func TestOriginHintMatchesARedactedPrompt(t *testing.T) {
 	if len(messages) != 2 || messages[0].Origin != core.OriginHuman || messages[1].Origin != core.OriginUnknown {
 		t.Fatalf("messages = %+v, want only the matching prompt labelled human", messages)
 	}
+}
+
+func TestIngestCountsMessagesStoredWithAPlaceholder(t *testing.T) {
+	_, sq := newPolicyService(t)
+	svc := core.NewService(sq, core.SystemClock{}, tokens.Heuristic{}, nil, placeholderPolicy{})
+	res, err := svc.Ingest(t.Context(), core.IngestRequest{
+		Agent: core.AgentCodex, SessionID: "failed", Cursor: &core.TranscriptCursor{Path: "/t", Offset: 9},
+		Messages: []core.IngestMessage{{Role: core.RoleUser, Content: "a", ExternalID: "1"}, {Role: core.RoleUser, Content: "b", ExternalID: "2"}},
+	})
+	if err != nil || res.Appended != 2 || res.Failed != 2 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if cursor, err := sq.TranscriptCursor(t.Context(), res.ConversationID, "/t"); err != nil || cursor.Offset != 9 {
+		t.Fatalf("cursor = %+v, %v; want it to advance", cursor, err)
+	}
+}
+
+// placeholderPolicy stands for a policy whose detector failed on every message.
+type placeholderPolicy struct{}
+
+func (placeholderPolicy) Apply(req core.IngestRequest) (core.IngestRequest, core.PolicyDecision, error) {
+	out := req
+	out.Messages = slices.Clone(req.Messages)
+	for i := range out.Messages {
+		out.Messages[i].Content = "placeholder"
+	}
+	return out, core.PolicyDecision{MessagesFailed: len(out.Messages)}, nil
 }

@@ -1,8 +1,6 @@
 package privacy
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
 )
 
@@ -34,28 +32,13 @@ type redactor struct {
 	webKey bool
 }
 
-// RedactText replaces every recognized secret in value and reports the match
-// count per class. It returns value unchanged when the policy disables
-// redaction.
-func (policy *Policy) RedactText(value string) (string, Counts) {
+func (policy *Policy) redactText(value string) (string, Counts) {
 	counts := Counts{}
 	if !policy.redact || value == "" {
 		return value, counts
 	}
 	run := &redactor{detectors: policy.detectors, allowed: policy.allowedValues, counts: counts}
 	return run.stable(value), counts
-}
-
-// RedactIdentifier replaces an identifier that contains a secret with an opaque
-// value. The digest suffix keeps distinct identifiers distinct, so sessions and
-// events never collapse into one another.
-func (policy *Policy) RedactIdentifier(value string) (string, Counts) {
-	redacted, counts := policy.RedactText(value)
-	if redacted == value {
-		return value, counts
-	}
-	digest := sha256.Sum256([]byte(value))
-	return "redacted-" + hex.EncodeToString(digest[:8]), counts
 }
 
 // RedactionEnabled reports whether the policy redacts at all.
@@ -97,13 +80,13 @@ func (r *redactor) text(value string, depth int) string {
 		return r.plain(value)
 	}
 	if wholeJSON(value) {
-		return r.json(value, depth)
+		return r.json(value, "", depth)
 	}
 	var output strings.Builder
 	last := 0
 	for _, segment := range jsonSegments(value) {
 		output.WriteString(r.plain(value[last:segment.start]))
-		output.WriteString(r.json(value[segment.start:segment.end], depth))
+		output.WriteString(r.json(value[segment.start:segment.end], nameBefore(value, segment.start), depth))
 		last = segment.end
 	}
 	if last == 0 {
@@ -122,6 +105,7 @@ func (r *redactor) plain(value string) string {
 	value = r.shapes(value)
 	value = r.urlCredentials(value)
 	value = r.commandCredentials(value)
+	value = r.setterValues(value)
 	value = r.flagValues(value)
 	value = r.netrcPasswords(value)
 	value = r.markupValues(value)

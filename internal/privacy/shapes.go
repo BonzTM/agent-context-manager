@@ -43,7 +43,7 @@ type shapeSpec struct {
 	gates      []string
 	expression *regexp.Regexp
 	accept     func(string) bool
-	named      bool // group 1 is a name that must read as a secret, group 2 the value
+	near       []string
 }
 
 type detectorSet struct {
@@ -52,8 +52,10 @@ type detectorSet struct {
 	markup     *regexp.Regexp
 	named      *regexp.Regexp
 	attributes *regexp.Regexp
+	valueFirst *regexp.Regexp
 	netrc      *regexp.Regexp
 	kubernetes *regexp.Regexp
+	setter     *regexp.Regexp
 	personal   *regexp.Regexp
 }
 
@@ -68,18 +70,18 @@ func compileDetectors() (*detectorSet, error) {
 		if !strings.Contains(strings.ReplaceAll(strings.ReplaceAll(body, `\(`, ""), "(?", ""), "(") {
 			body = "(" + body + ")"
 		}
-		compiled, err := compileExpression(shape.class, boundary+body)
+		compiled, err := compileExpression(shape.class, shape.boundary()+body)
 		if err != nil {
 			return nil, err
 		}
-		set.shapes = append(set.shapes, shapeSpec{class: shape.class, gates: shape.gates, expression: compiled, accept: shape.accept})
+		set.shapes = append(set.shapes, shapeSpec{class: shape.class, gates: shape.gates, expression: compiled, accept: shape.accept, near: shape.near})
 	}
 	for _, command := range commandShapes() {
 		compiled, err := compileExpression(command.gates[0], boundary+command.body)
 		if err != nil {
 			return nil, err
 		}
-		set.commands = append(set.commands, shapeSpec{class: classCredential, gates: command.gates, expression: compiled, accept: notNumeric, named: command.named})
+		set.commands = append(set.commands, shapeSpec{class: classCredential, gates: command.gates, expression: compiled, accept: notNumeric})
 	}
 	return set, set.compileContexts()
 }
@@ -96,11 +98,13 @@ func (set *detectorSet) compileContexts() error {
 		name, expression string
 		target           **regexp.Regexp
 	}{
-		{"markup", `<([A-Za-z0-9_.:-]+)>([^<>\n]+)</`, &set.markup},
+		{"markup", `<([A-Za-z0-9_.:-]+)>(?:\s|\\+[nrt])*(?:<!\[CDATA\[)?([^<>]+?)(?:\s|\\+[nrt])*(?:\]\]>)?</`, &set.markup},
 		{"name/value", `(?i)\bname` + quote + `:[ \t]*` + quote + `([A-Za-z0-9_.-]+)` + quote +
 			`[ \t]*(?:,|\r?\n|\\+n)(?:\s|\\+[nrt])*` + quote + `value` + quote + `:[ \t]*`, &set.named},
 		{"attribute pair", `(?i)\b(?:name|key)[ \t]*=[ \t]*\\*["']([A-Za-z0-9_.:-]+)\\*["']` + gap + `value[ \t]*=[ \t]*`, &set.attributes},
+		{"value first", `(?i)\bvalue[ \t]*=[ \t]*\\*["']([^"'<>\\\n]+)\\*["']` + gap + `(?:name|key)[ \t]*=[ \t]*\\*["']([A-Za-z0-9_.:-]+)\\*["']`, &set.valueFirst},
 		{"netrc", boundary + `(?:machine` + gap + `[^\s\\]+|default)` + gap + `((?:(?:login|account)` + gap + `[^\s\\]+` + gap + `)*)password` + gap, &set.netrc},
+		{"setter", setterExpression, &set.setter},
 		{"kubernetes secret", boundary + `kind` + quote + `:[ \t]*` + quote + `Secret\b`, &set.kubernetes},
 		{classPersonal, `(?i)\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`, &set.personal},
 	} {
@@ -136,24 +140,17 @@ func (r *redactor) commandCredentials(value string) string {
 }
 
 func (r *redactor) shape(value string, spec shapeSpec) string {
-	if !r.enabled(spec.class) || !containsAny(value, spec.gates) {
+	if !r.enabled(spec.class) || !containsAny(value, spec.gates) || (len(spec.near) > 0 && !containsAny(value, spec.near)) {
 		return value
 	}
 	output := splicer{source: value}
 	for _, match := range spec.expression.FindAllStringSubmatchIndex(value, -1) {
-		group := match[2:4]
-		if spec.named {
-			if classifyKey(value[match[2]:match[3]]) == keyNone {
-				continue
-			}
-			group = match[4:6]
-		}
-		secret := value[group[0]:group[1]]
+		secret := value[match[2]:match[3]]
 		if isRedacted(secret) || isReference(secret) || (spec.accept != nil && !spec.accept(secret)) {
 			continue
 		}
 		if marker, ok := r.marker(spec.class, secret); ok {
-			output.replace(group[0], group[1], marker)
+			output.replace(match[2], match[3], marker)
 		}
 	}
 	return output.result()
@@ -244,7 +241,6 @@ func isPEMBody(c rune) bool {
 }
 
 const (
-	maxURLAuthority = 1024
 	// minURLToken is the shortest lone user part that reads as an access token,
 	// as in https://TOKEN@host.
 	minURLToken = 20
@@ -276,7 +272,10 @@ func (r *redactor) urlCredentials(value string) string {
 
 // urlSecret locates the secret in the user information that starts at start.
 func urlSecret(value string, start int) (from, to int) {
-	authority := value[start:min(len(value), start+maxURLAuthority)]
+	authority := value[start:]
+	if next := strings.Index(authority, "://"); next >= 0 {
+		authority = authority[:next] // each URL is searched only up to the next one
+	}
 	if end := strings.IndexAny(authority, " \t\r\n\"'`<>\\|"); end >= 0 {
 		authority = authority[:end]
 	}
