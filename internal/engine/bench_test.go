@@ -39,6 +39,7 @@ func BenchmarkSyntheticConversation(b *testing.B) {
 			_, err := comp.ArchiveToFreshTail(b.Context(), conversationID)
 			return err
 		})
+		reportSteadyState(b, comp, sq, conversationID)
 		if items, err := sq.ListContextItems(b.Context(), conversationID); err != nil || len(items) == 0 {
 			b.Fatalf("window items = %d err=%v", len(items), err)
 		}
@@ -52,6 +53,40 @@ func reportPhase(b *testing.B, metric string, run func() error) {
 		b.Fatalf("%s: %v", metric, err)
 	}
 	b.ReportMetric(float64(time.Since(started).Microseconds())/1000, metric)
+}
+
+// reportSteadyState times the pass OpenCode runs before each prompt: a few new
+// messages on top of a long archived history. The maximum shows a pass that also
+// condenses the deepest level.
+func reportSteadyState(b *testing.B, comp *engine.Compactor, sq *store.SQLite, conversationID string) {
+	b.Helper()
+	const prompts, perPrompt = 300, 4
+	var total, longest time.Duration
+	for prompt := range prompts {
+		for i := range perPrompt {
+			appendBenchMessage(b, sq, conversationID, benchMessages+prompt*perPrompt+i)
+		}
+		started := time.Now()
+		if _, err := comp.ArchiveToFreshTail(b.Context(), conversationID); err != nil {
+			b.Fatalf("steady archive: %v", err)
+		}
+		elapsed := time.Since(started)
+		total += elapsed
+		longest = max(longest, elapsed)
+	}
+	b.ReportMetric(float64(total.Microseconds())/1000/prompts, "steady_mean_ms")
+	b.ReportMetric(float64(longest.Microseconds())/1000, "steady_max_ms")
+}
+
+func appendBenchMessage(b *testing.B, sq *store.SQLite, conversationID string, i int) {
+	b.Helper()
+	role, content := benchMessage(i)
+	if _, _, err := sq.AppendMessage(b.Context(), core.MessageInput{
+		ConversationID: conversationID, Role: role, Content: content, Raw: content,
+		TokenCount: tokens.Heuristic{}.Count(content), ExternalID: fmt.Sprintf("m%d", i),
+	}); err != nil {
+		b.Fatalf("append %d: %v", i, err)
+	}
 }
 
 func seedBenchConversation(b *testing.B) (*engine.Compactor, *store.SQLite, string) {
@@ -71,13 +106,7 @@ func seedBenchConversation(b *testing.B) (*engine.Compactor, *store.SQLite, stri
 		b.Fatalf("conversation: %v", err)
 	}
 	for i := range benchMessages {
-		role, content := benchMessage(i)
-		if _, _, err = sq.AppendMessage(b.Context(), core.MessageInput{
-			ConversationID: conversation.ID, Role: role, Content: content, Raw: content,
-			TokenCount: tokens.Heuristic{}.Count(content), ExternalID: fmt.Sprintf("m%d", i),
-		}); err != nil {
-			b.Fatalf("append %d: %v", i, err)
-		}
+		appendBenchMessage(b, sq, conversation.ID, i)
 	}
 	cfg := engine.DefaultConfig()
 	cfg.MaxIterations = 10_000 // finish in one pass so runs are comparable

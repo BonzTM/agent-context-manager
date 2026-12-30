@@ -60,6 +60,10 @@ func (s *SQLite) CreateLeafSummary(ctx context.Context, in core.LeafSummaryInput
 		CreatedAt:              now,
 		SummaryProvenance:      in.SummaryProvenance,
 	}
+	if sErr := currentSpan(ctx, tx,
+		"SELECT MIN(seq), MAX(seq) FROM messages WHERE id IN (SELECT value FROM json_each(?))", in.SourceMessageIDs, &sum); sErr != nil {
+		return core.Summary{}, sErr
+	}
 	if insErr := insertSummary(ctx, tx, sum); insErr != nil {
 		return core.Summary{}, insErr
 	}
@@ -111,6 +115,10 @@ func (s *SQLite) CreateCondensedSummary(ctx context.Context, in core.CondensedSu
 		LatestSeq:              in.LatestSeq,
 		CreatedAt:              now,
 		SummaryProvenance:      in.SummaryProvenance,
+	}
+	if sErr := currentSpan(ctx, tx,
+		"SELECT MIN(earliest_seq), MAX(latest_seq) FROM summaries WHERE id IN (SELECT value FROM json_each(?))", in.ChildSummaryIDs, &sum); sErr != nil {
+		return core.Summary{}, sErr
 	}
 	if insErr := insertSummary(ctx, tx, sum); insErr != nil {
 		return core.Summary{}, insErr
@@ -326,7 +334,9 @@ func (s *SQLite) ListContextItems(ctx context.Context, conversationID string) ([
 	return out, nil
 }
 
-// ReplaceContextItems atomically replaces a conversation's active window.
+// ReplaceContextItems atomically replaces a conversation's active window. A
+// message that a concurrent capture stored where the new window would hide it is
+// added to the window.
 func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string, items []core.ContextItem) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -334,6 +344,10 @@ func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string,
 	}
 	defer rollbackOnErr(tx, &err)
 
+	items, err = keepHiddenRows(ctx, tx, conversationID, items)
+	if err != nil {
+		return err
+	}
 	if _, dErr := tx.ExecContext(ctx, "DELETE FROM context_items WHERE conversation_id = ?", conversationID); dErr != nil {
 		return fmt.Errorf("store: clear context items: %w", dErr)
 	}
@@ -347,9 +361,6 @@ func (s *SQLite) ReplaceContextItems(ctx context.Context, conversationID string,
 		if _, iErr := insert.ExecContext(ctx, conversationID, i, string(it.Type), it.RefID); iErr != nil {
 			return fmt.Errorf("store: insert context item: %w", iErr)
 		}
-	}
-	if hErr := releaseWindowAfterGap(ctx, tx, conversationID, items); hErr != nil {
-		return hErr
 	}
 	if cErr := tx.Commit(); cErr != nil {
 		return fmt.Errorf("store: commit: %w", cErr)

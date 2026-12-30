@@ -110,7 +110,7 @@ func TestReplaceContextItemsKeepsAConcurrentLateRowVisible(t *testing.T) {
 	sq := openTestStore(t)
 	conv := mustConversation(t, sq)
 	out := mustAppend(t, sq, conv, core.BatchInput{Messages: []core.MessageInput{eventMessage(conv, "e10", 10), eventMessage(conv, "e30", 30)}})
-	mustAppend(t, sq, conv, core.BatchInput{Messages: []core.MessageInput{eventMessage(conv, "e20", 20)}})
+	late := mustAppend(t, sq, conv, core.BatchInput{Messages: []core.MessageInput{eventMessage(conv, "e20", 20)}})
 	if err := sq.ReplaceContextItems(ctx, conv.ID, []core.ContextItem{
 		{Type: core.ContextMessage, RefID: out[0].Message.ID}, {Type: core.ContextMessage, RefID: out[1].Message.ID},
 	}); err != nil {
@@ -120,8 +120,8 @@ func TestReplaceContextItemsKeepsAConcurrentLateRowVisible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].RefID != out[0].Message.ID {
-		t.Fatalf("window = %+v, want it cut before the late row", items)
+	if len(items) != 3 || items[0].RefID != out[0].Message.ID || items[1].RefID != late[0].Message.ID || items[2].RefID != out[1].Message.ID {
+		t.Fatalf("window = %+v, want the late row in its place", items)
 	}
 }
 

@@ -1,6 +1,8 @@
 package summarize
 
 import (
+	"cmp"
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,6 +24,7 @@ const (
 	kindRequest                          // any other user statement
 	kindToolCall                         // tool signature with elided output
 	kindNarrative                        // any other assistant statement
+	kindAutomation                       // user-role message that no person wrote
 	kindCount
 )
 
@@ -30,6 +33,7 @@ const (
 type statement struct {
 	kind  statementKind
 	label string
+	agent string // subagent that produced it; empty for the main agent
 	text  string
 	note  string // what was left out right after text, in acm's own words
 }
@@ -37,6 +41,7 @@ type statement struct {
 const (
 	toolSignatureRunes = 150
 	maxToolErrors      = 3
+	automationRunes    = 150
 )
 
 var (
@@ -71,9 +76,57 @@ var (
 
 // readStatements splits one message into labeled statements.
 func readStatements(source core.SummarySource) []statement {
-	if source.Role == core.RoleTool {
-		return toolStatements(source)
+	var out []statement
+	switch {
+	case source.Automated():
+		out = automationStatement(source.Content)
+	case source.Role == core.RoleTool:
+		out = toolStatements(source)
+	default:
+		out = spokenStatements(source)
 	}
+	for i := range out {
+		out[i].agent = source.AgentID
+	}
+	return out
+}
+
+// automationStatement keeps one line of a message that a scheduler, a background
+// task, or another session delivered in the user role. Its rules and questions are
+// not the user's, so none is read from it.
+func automationStatement(content string) []statement {
+	line := automationLine(content)
+	if line == "" {
+		return nil
+	}
+	text, cut := cutRunes(line, automationRunes)
+	item := statement{kind: kindAutomation, label: "automation", text: text}
+	if rest := utf8.RuneCountInString(strings.TrimSpace(content)) - utf8.RuneCountInString(line) + cut; rest > 0 {
+		item.note = fmt.Sprintf("[%d more chars elided]", rest)
+	}
+	return []statement{item}
+}
+
+// automationLine picks the line that says most: the report's own summary, else
+// the first line of prose, else the first line.
+func automationLine(content string) string {
+	first, prose := "", ""
+	for line := range strings.SplitSeq(content, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "":
+			continue
+		case strings.HasPrefix(line, "<summary>"):
+			return line
+		case prose == "" && !strings.HasPrefix(line, "<"):
+			prose = line
+		}
+		first = cmp.Or(first, line)
+	}
+	return cmp.Or(prose, first)
+}
+
+func spokenStatements(source core.SummarySource) []statement {
 	var out []statement
 	fenced := false
 	for line := range strings.SplitSeq(source.Content, "\n") {

@@ -99,6 +99,10 @@ the host discards the turns.
 A window pass reads metadata in one query and loads message text only for the
 spans it folds. A pass that changes nothing writes nothing.
 
+A capture can store a row while a pass is summarizing. If the row falls inside a
+summarized span, the summary does not cover it. When the pass stores its window, it
+adds every such row in its place, in the same transaction, so the row stays visible.
+
 ### Summaries
 
 Compaction is lossy for the reader even when the store is lossless, so the
@@ -126,6 +130,13 @@ other user requests, tool calls, other assistant text. Each kind has a share of
 the budget, so no kind crowds out the rest. Tool output is replaced by its size in
 lines and characters, next to the command and its first error lines. The last line
 counts what was left out.
+
+A user-role message with origin `automation` (a scheduled task, a background report,
+or another session) is labeled `automation` and reduced to one line. Its rules and
+questions are not read as the user's, and a model sees only that line. An `unknown`
+origin is treated like a person's message. A statement from a subagent names it, for
+example `assistant decision (subagent a1b2)`. [Integrations](integrations.md)
+lists where each host's origin and subagent id come from.
 
 Limits: the labels come from English cue words. A rule stated as a plain fact, or
 in another language, is kept as ordinary text and has no priority. The Compaction

@@ -185,3 +185,24 @@ func TestWindowEntriesReportsADanglingItem(t *testing.T) {
 		t.Fatal("a window item without a target was accepted")
 	}
 }
+
+// A pass that started from an older window can drop a summary that another pass
+// has stored since. The messages beneath it must come back raw.
+func TestReplaceContextItemsRestoresMessagesOfADroppedSummary(t *testing.T) {
+	sq, _ := openUpgradeStore(t)
+	conv := mustConversation(t, sq)
+	dropped := createLeaf(t, sq, conv.ID, "alpha", core.SummaryProvenance{})
+	kept := createLeaf(t, sq, conv.ID, "bravo", core.SummaryProvenance{})
+	for _, window := range [][]core.ContextItem{
+		{{Type: core.ContextSummary, RefID: dropped.ID}, {Type: core.ContextSummary, RefID: kept.ID}},
+		{{Type: core.ContextSummary, RefID: kept.ID}},
+	} {
+		if err := sq.ReplaceContextItems(t.Context(), conv.ID, window); err != nil {
+			t.Fatalf("replace: %v", err)
+		}
+	}
+	entries, err := sq.WindowEntries(t.Context(), conv.ID)
+	if err != nil || len(entries) != 2 || entries[0].Type != core.ContextMessage || entries[0].EarliestSeq != 1 || entries[1].RefID != kept.ID {
+		t.Fatalf("window = %+v err=%v, want the first message raw, then the kept summary", entries, err)
+	}
+}

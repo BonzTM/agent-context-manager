@@ -27,7 +27,8 @@ const (
 // a kind leaves unused passes to the next; a second pass spends the rest.
 var kindShare = [kindCount]float64{
 	kindDirective: 0.45, kindQuestion: 0.55, kindInstruction: 0.62, kindOpen: 0.70, kindError: 0.78,
-	kindDecision: 0.86, kindRequest: 0.92, kindToolCall: 0.97, kindNarrative: 1,
+	kindDecision: 0.86, kindRequest: 0.92, kindToolCall: 0.96, kindNarrative: 0.99,
+	kindAutomation: 1,
 }
 
 // extraction selects verbatim statements for a token budget.
@@ -64,7 +65,7 @@ func readSources(sources []core.SummarySource) []statement {
 	var out []statement
 	for _, source := range sources {
 		for _, item := range readStatements(source) {
-			key := item.label + "\x00" + item.text + "\x00" + item.note
+			key := item.label + "\x00" + item.agent + "\x00" + item.text + "\x00" + item.note
 			if !seen[key] {
 				seen[key] = true
 				out = append(out, item)
@@ -115,7 +116,7 @@ func (e *extraction) takeHead(byKind [][]int) {
 			continue
 		}
 		item := e.statements[indexes[0]]
-		room := max(e.budget, minUsefulTokens)*charsPerToken - len(item.label)
+		room := max(e.budget, minUsefulTokens)*charsPerToken - len(item.label) - len(item.agent)
 		item.text, _ = cutRunes(item.text, max(room, minUsefulTokens*charsPerToken))
 		line := item.render()
 		e.chosen[indexes[0]] = line
@@ -172,7 +173,11 @@ func (s statement) render() string {
 			text += fmt.Sprintf(" [+%d chars]", cut)
 		}
 	}
-	line := "- " + s.label + ": " + text
+	line := "- " + s.label
+	if s.agent != "" {
+		line += " (subagent " + s.agent + ")"
+	}
+	line += ": " + text
 	if s.note != "" {
 		line += " " + s.note
 	}
@@ -191,6 +196,9 @@ func references(sources []core.SummarySource, shown string, budget int) string {
 	var order []string
 	for _, source := range sources {
 		text := source.Content
+		if source.Automated() {
+			continue
+		}
 		if source.Role == core.RoleTool {
 			text, _ = splitToolContent(text)
 		}
