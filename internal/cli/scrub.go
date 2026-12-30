@@ -51,7 +51,7 @@ func newScrubCmd(a *app) *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if backup != "" && !apply {
-				return errors.New("scrub: --backup requires --apply")
+				return usagef("scrub: --backup requires --apply")
 			}
 			s := &scrubber{app: a, policy: a.policy, apply: apply, allowActive: allowActive, out: cmd.OutOrStdout()}
 			return runScrub(cmd, s, backup)

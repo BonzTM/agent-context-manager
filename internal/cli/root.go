@@ -9,9 +9,9 @@ package cli
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -39,37 +39,17 @@ const (
 // the root PersistentPreRunE (config + logger) and exposes openStore for the
 // commands that need the database.
 type app struct {
-	clock  core.Clock // shared by the store, the service and the engine
-	opts   config.Options
-	cfg    config.Config
-	logger *slog.Logger
-	policy *privacy.Policy
-}
-
-// Execute builds the root command, runs it against ctx (the signal-cancelled
-// root context from main), and logs any failure exactly once through the
-// configured logger — so --log-json and --log-level apply to the boundary log
-// too. It returns the process exit code.
-func Execute(ctx context.Context) int {
-	a := newApp()
-	if err := newRootCmdWith(a).ExecuteContext(ctx); err != nil {
-		logger := a.logger
-		if logger == nil {
-			// Config load failed before the logger existed; fall back to defaults.
-			logger = newLogger(config.Config{LogLevel: slog.LevelInfo})
-		}
-		logger.Error("acm failed", "error", fmt.Errorf("acm: %w", err))
-		return 1
-	}
-	return 0
+	// accepted is set when cobra has accepted the command, its flags and the number
+	// of its arguments. An error before that is wrong usage.
+	accepted bool
+	clock    core.Clock // shared by the store, the service and the engine
+	opts     config.Options
+	cfg      config.Config
+	logger   *slog.Logger
+	policy   *privacy.Policy
 }
 
 func newApp() *app { return &app{clock: clock} }
-
-// newRootCmd builds the command tree with a fresh app holder (test entrypoint).
-func newRootCmd() *cobra.Command {
-	return newRootCmdWith(newApp())
-}
 
 // rootLong is the help text of acm itself.
 const rootLong = `acm (agent-context-manager) is a local, lossless long-context manager for AI
@@ -113,9 +93,13 @@ func newRootCmdWith(a *app) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			a.accepted = true
 			cfg, policy, err := loadScope(a.opts)
 			// Set the logger on failure too: Execute reports the error through it.
-			a.cfg, a.policy, a.logger = cfg, policy, newLogger(cfg)
+			a.cfg, a.policy, a.logger = cfg, policy, newLogger(cmd.ErrOrStderr(), cfg)
+			if errors.Is(err, config.ErrLogLevel) && a.opts.LogLevel != "" {
+				return usageError{err}
+			}
 			return err
 		},
 	}
@@ -230,7 +214,7 @@ func summarizerByName(name string) (core.Summarizer, error) {
 	case "codex":
 		return summarize.Codex(summarize.ExecRunner, det), nil
 	default:
-		return nil, fmt.Errorf("unknown summarizer %q (want deterministic|claude|codex)", name)
+		return nil, usagef("unknown summarizer %q (want deterministic|claude|codex)", name)
 	}
 }
 
@@ -249,15 +233,15 @@ func (a *app) openStore(ctx context.Context) (*store.DB, error) {
 	return db, nil
 }
 
-// newLogger builds the single structured logger for the process, writing to
-// stderr so command stdout stays reserved for machine-readable command output.
-func newLogger(cfg config.Config) *slog.Logger {
+// newLogger builds the single structured logger for the process. Commands
+// give it stderr so command stdout stays reserved for machine-readable command output.
+func newLogger(out io.Writer, cfg config.Config) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	var h slog.Handler
 	if cfg.LogJSON {
-		h = slog.NewJSONHandler(os.Stderr, opts)
+		h = slog.NewJSONHandler(out, opts)
 	} else {
-		h = slog.NewTextHandler(os.Stderr, opts)
+		h = slog.NewTextHandler(out, opts)
 	}
 	return slog.New(h)
 }

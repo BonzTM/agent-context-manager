@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -41,7 +40,7 @@ func newCompactCmd(a *app) *cobra.Command {
   acm compact --model-context-tokens 1000000 --soft-fraction 0.5`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if vErr := cfg.Validate(); vErr != nil {
-				return vErr
+				return usageError{vErr}
 			}
 			return runCompact(cmd, a, cfg, options, args)
 		},
@@ -84,7 +83,7 @@ type compactOptions struct {
 
 func runCompact(cmd *cobra.Command, a *app, cfg engine.Config, options compactOptions, ids []string) error {
 	if options.maxUpgrades < 0 || (options.maxUpgrades > 0 && !options.upgrade) {
-		return errors.New("compact: --max-upgrades must be positive and needs --upgrade")
+		return usagef("compact: --max-upgrades must be positive and needs --upgrade")
 	}
 	summarizer, err := summarizerByName(options.summarizer)
 	if err != nil {

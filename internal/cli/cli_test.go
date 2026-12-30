@@ -6,7 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
+
+func newRootCmd() *cobra.Command {
+	return newRootCmdWith(newApp())
+}
 
 func TestVersionCommand(t *testing.T) {
 	root := newRootCmd()

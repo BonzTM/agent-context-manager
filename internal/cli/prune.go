@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,7 +49,7 @@ func newPruneCmd(a *app) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if options.olderThan <= 0 || options.limit <= 0 || options.limit > defaultPruneLimit {
-				return errors.New("prune: --older-than must be positive and --max-conversations must be 1..1000")
+				return usagef("prune: --older-than must be positive and --max-conversations must be 1..1000")
 			}
 			return runPrune(cmd, a, options)
 		},

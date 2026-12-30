@@ -25,5 +25,5 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return cli.Execute(ctx)
+	return cli.Execute(ctx, os.Args[1:])
 }

@@ -91,6 +91,9 @@ func (options *mapOptions) run(cmd *cobra.Command) error {
 		return err
 	}
 	result, err := mapper.Run(cmd.Context(), options.input, options.output)
+	if _, wrong := errors.AsType[llmmap.SettingsError](err); wrong {
+		return usageError{err}
+	}
 	if err != nil {
 		return err
 	}
@@ -101,7 +104,7 @@ func (options *mapOptions) run(cmd *cobra.Command) error {
 
 func (options *mapOptions) mapper() (*llmmap.Mapper, error) {
 	if options.input == "" || options.output == "" {
-		return nil, errors.New("map: --input and --output are required")
+		return nil, usagef("map: --input and --output are required")
 	}
 	schemaValidator, schemaHash, schemaPath, err := loadMapSchema(options.schemaPath)
 	if err != nil {
@@ -146,7 +149,7 @@ func (options *mapOptions) buildProcessor(schemaPath string) (llmmap.Processor, 
 		MaxTools: options.maxTools, MaxTurns: options.maxTurns, Timeout: options.itemTimeout,
 	}
 	if err := request.Validate(); err != nil {
-		return nil, err
+		return nil, usageError{err}
 	}
 	return func(ctx context.Context, item json.RawMessage, _ int, feedback string) (json.RawMessage, error) {
 		attemptRequest := request
@@ -212,7 +215,7 @@ func buildProcessor(name, prompt string) (llmmap.Processor, error) {
 	case "codex":
 		return execProcessor(summarize.CodexCommand(), prompt), nil
 	default:
-		return nil, fmt.Errorf("unknown processor %q (want passthrough|claude|codex|claude-agent|codex-agent)", name)
+		return nil, usagef("unknown processor %q (want passthrough|claude|codex|claude-agent|codex-agent)", name)
 	}
 }
 

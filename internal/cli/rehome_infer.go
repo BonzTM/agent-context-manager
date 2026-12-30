@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -281,22 +280,22 @@ func parseProjectMappings(rules []string) ([]projectMapping, error) {
 	for _, rule := range rules {
 		prefix, root, ok := strings.Cut(rule, "=")
 		if !ok || prefix == "" || root == "" {
-			return nil, fmt.Errorf("rehome: --map %q must be <old-path-prefix>=<project-root>", rule)
+			return nil, usagef("rehome: --map %q must be <old-path-prefix>=<project-root>", rule)
 		}
 		prefix, root = filepath.Clean(expandHome(prefix)), expandHome(root)
 		if !filepath.IsAbs(prefix) || !filepath.IsAbs(root) || !isExistingDir(root) {
-			return nil, fmt.Errorf("rehome: --map %q needs two absolute paths and an existing project root", rule)
+			return nil, usagef("rehome: --map %q needs two absolute paths and an existing project root", rule)
 		}
 		project, err := config.ResolveProject(root)
 		if err != nil {
 			return nil, err
 		}
 		if !sameFile(project.Root, root) {
-			return nil, fmt.Errorf("rehome: --map target %q is not a project root; its project is %q", root, project.Root)
+			return nil, usagef("rehome: --map target %q is not a project root; its project is %q", root, project.Root)
 		}
 		for _, other := range mappings {
 			if other.prefix == prefix && other.root != project.Root {
-				return nil, fmt.Errorf("rehome: --map names two projects for %q", prefix)
+				return nil, usagef("rehome: --map names two projects for %q", prefix)
 			}
 		}
 		mappings = append(mappings, projectMapping{prefix: prefix, root: project.Root})
