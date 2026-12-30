@@ -217,6 +217,7 @@ func (r *rehomer) copyRows(ctx context.Context, tx *sql.Tx, id string) (int64, e
 	}
 	for _, table := range []string{
 		"message_aliases", "transcript_cursors", "summary_messages", "summary_parents", "conversation_pins", "summary_expansions", "large_files",
+		"host_compactions", "recall_injections",
 	} {
 		if _, iErr := r.insertMissing(ctx, tx, table, id); iErr != nil {
 			return 0, iErr
@@ -226,7 +227,9 @@ func (r *rehomer) copyRows(ctx context.Context, tx *sql.Tx, id string) (int64, e
 	case !merged:
 		_, err = r.insertMissing(ctx, tx, "context_items", id)
 	case messages > 0 || summaries > 0:
-		err = mergeWindow(ctx, tx, id)
+		if err = mergeWindow(ctx, tx, id); err == nil {
+			err = resetBoundaries(ctx, tx, id)
+		}
 	}
 	return messages, err
 }

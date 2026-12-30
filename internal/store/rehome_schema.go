@@ -38,6 +38,8 @@ var rehomeTables = map[string]rehomeTable{
 		where: "conversation_id = ?", keys: []string{"conversation_id", "path"},
 		exempt: []string{"byte_offset", "fingerprint", "state", "updated_at"},
 	},
+	"host_compactions":  {where: "conversation_id = ?", keys: []string{"conversation_id", "epoch"}, exempt: []string{"boundary_seq"}},
+	"recall_injections": {where: "conversation_id = ?", keys: []string{"conversation_id", "item_id", "epoch"}},
 }
 
 // inBatch replaces " = ?" in a rule to select a JSON array of conversations.
@@ -49,6 +51,7 @@ const inBatch = " IN (SELECT value FROM json_each(?))"
 var rehomeDeleteOrder = []string{
 	"summaries_fts", "message_docs", "summary_messages", "summary_parents", "summary_expansions",
 	"large_files", "context_items", "conversation_pins", "message_aliases", "transcript_cursors",
+	"host_compactions", "recall_injections",
 	"messages", "summaries", "conversations",
 }
 

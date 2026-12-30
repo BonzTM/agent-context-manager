@@ -26,47 +26,14 @@ const DrillDownDoc = `## acm — lossless long-context
 
 This project uses acm (agent-context-manager) for long-context management. Older
 conversation is compacted into ` + "`<summary id=\"sum_...\">`" + ` pointers and surfaced via
-` + "`<acm-recall>`" + ` blocks. To recover the exact verbatim original on demand, run in
-your shell:
+` + "`<acm-recall>`" + ` and ` + "`<acm-recovery>`" + ` blocks. To recover the exact verbatim
+original on demand, run in your shell:
 
     acm expand <id>          # expand a summary to its source messages
     acm grep "<pattern>"     # full-text search the entire project history
     acm describe <id>        # show a message, summary, or offloaded file by id
 
 Prefer these over guessing — the full history is always retrievable.
-`
-
-const claudeSettings = `{
-  "permissions": {
-    "allow": ["Bash(acm:*)"]
-  },
-  "hooks": {
-    "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "acm hook --agent claude-code --event UserPromptSubmit" } ] }
-    ],
-    "PostToolUse": [
-      { "matcher": "*", "hooks": [ { "type": "command", "command": "acm hook --agent claude-code --event PostToolUse" } ] }
-    ],
-    "Stop": [
-      { "hooks": [ { "type": "command", "command": "acm hook --agent claude-code --event Stop" } ] }
-    ]
-  }
-}
-`
-
-const codexHooksSnippet = `{
-  "hooks": {
-    "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "acm hook --agent codex --event UserPromptSubmit" } ] }
-    ],
-    "PostToolUse": [
-      { "hooks": [ { "type": "command", "command": "acm hook --agent codex --event PostToolUse" } ] }
-    ],
-    "Stop": [
-      { "hooks": [ { "type": "command", "command": "acm hook --agent codex --event Stop" } ] }
-    ]
-  }
-}
 `
 
 const antigravityHooksSnippet = `{
@@ -89,13 +56,21 @@ const antigravityHooksSnippet = `{
 }
 `
 
+// CodexTrustNote tells a Codex user what no installer can do for them. See
+// https://learn.chatgpt.com/docs/hooks.
+const CodexTrustNote = "Codex skips every new or changed hook until you trust it: start codex, enter /hooks, and trust the acm hooks. Repeat this after an acm upgrade that adds hooks."
+
 // BuildInit returns the integration assets and instructions for an agent.
 func BuildInit(agent core.Agent) (InitPlan, error) {
 	switch agent {
 	case core.AgentClaude:
+		settings, err := hookSnippet(agent, "Bash(acm:*)")
+		if err != nil {
+			return InitPlan{}, fmt.Errorf("agents: render settings: %w", err)
+		}
 		return InitPlan{
 			Assets: []Asset{
-				{RelPath: "settings.snippet.json", Content: claudeSettings},
+				{RelPath: "settings.snippet.json", Content: settings},
 				{RelPath: "CLAUDE.acm.md", Content: DrillDownDoc},
 			},
 			Instructions: instructions(core.AgentClaude,
@@ -103,14 +78,19 @@ func BuildInit(agent core.Agent) (InitPlan, error) {
 				"and append CLAUDE.acm.md to your project's CLAUDE.md."),
 		}, nil
 	case core.AgentCodex:
+		hooks, err := hookSnippet(agent)
+		if err != nil {
+			return InitPlan{}, fmt.Errorf("agents: render hooks: %w", err)
+		}
 		return InitPlan{
 			Assets: []Asset{
-				{RelPath: "hooks.snippet.json", Content: codexHooksSnippet},
+				{RelPath: "hooks.snippet.json", Content: hooks},
 				{RelPath: "AGENTS.acm.md", Content: DrillDownDoc},
 			},
 			Instructions: instructions(core.AgentCodex,
 				"Merge hooks.snippet.json into ~/.codex/hooks.json (or <repo>/.codex/hooks.json for a trusted project),",
 				"add notify for assistant-turn capture in global ~/.codex/config.toml, and append AGENTS.acm.md to your AGENTS.md.",
+				CodexTrustNote,
 				"Tip: 'acm init --global codex' does all of this for every project."),
 		}, nil
 	case core.AgentOpenCode:

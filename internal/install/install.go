@@ -69,6 +69,7 @@ func Run(agent core.Agent, home string, apply bool) (Result, error) {
 			return Result{}, err
 		}
 		res.Notes = append(res.Notes,
+			agents.CodexTrustNote,
 			"Codex hooks (~/.codex/hooks.json) are user-level and need no project trust. notify (assistant-turn capture) is set in ~/.codex/config.toml and must be global, which it now is.")
 	case core.AgentOpenCode:
 		if err := res.add(opencodePlugin(home, apply)); err != nil {
@@ -118,11 +119,7 @@ func claudeSettings(home string, apply bool) (Change, error) {
 		return Change{}, err
 	}
 	changed := ensureAllow(m, "Bash(acm:*)")
-	changed = ensureHookEntry(m, "UserPromptSubmit", "", "acm hook --agent claude-code --event UserPromptSubmit") || changed
-	changed = ensureHookEntry(m, "PostToolUse", "*", "acm hook --agent claude-code --event PostToolUse") || changed
-	// Stop reconciles assistant turns from the transcript and triggers
-	// opportunistic compaction — without it, capture is user+tool only.
-	changed = ensureHookEntry(m, "Stop", "", "acm hook --agent claude-code --event Stop") || changed
+	changed = ensureHooks(m, core.AgentClaude) || changed
 	return finishJSON(path, m, changed, apply, "hooks + Bash(acm:*) permission")
 }
 
@@ -134,12 +131,7 @@ func codexHooks(home string, apply bool) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
-	// UserPromptSubmit ignores matchers; PostToolUse with no matcher fires on
-	// every tool. The command is a single string, per Codex's hooks schema.
-	changed := ensureHookEntry(m, "UserPromptSubmit", "", "acm hook --agent codex --event UserPromptSubmit")
-	changed = ensureHookEntry(m, "PostToolUse", "", "acm hook --agent codex --event PostToolUse") || changed
-	changed = ensureHookEntry(m, "Stop", "", "acm hook --agent codex --event Stop") || changed
-	return finishJSON(path, m, changed, apply, "UserPromptSubmit + PostToolUse + Stop hooks")
+	return finishJSON(path, m, ensureHooks(m, core.AgentCodex), apply, "capture and compaction hooks")
 }
 
 // --- Antigravity: ~/.gemini/config/hooks.json (named top-level hook blocks) ---
@@ -176,18 +168,8 @@ func ensureFlatHookEntry(hookBlock map[string]any, event, command string) bool {
 func ensureGroupedHookEntry(hookBlock map[string]any, event, matcher, command string) bool {
 	entries := anySlice(hookBlock[event])
 	for _, e := range entries {
-		em, ok := e.(map[string]any)
-		if !ok {
-			continue
-		}
-		for _, h := range anySlice(em["hooks"]) {
-			hm, ok := h.(map[string]any)
-			if !ok {
-				continue
-			}
-			if cmd, ok := hm["command"].(string); ok && strings.Contains(cmd, command) {
-				return false
-			}
+		if entry, ok := e.(map[string]any); ok && runsCommand(entry, command) {
+			return false
 		}
 	}
 	entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}}
@@ -209,33 +191,52 @@ func ensureAllow(m map[string]any, perm string) bool {
 	return true
 }
 
-// ensureHookEntry adds a command hook for an event under the top-level "hooks"
-// object, idempotently. The nested schema ({event: [{matcher?, hooks: [{type,
-// command}]}]}) is shared by Claude Code settings.json and Codex hooks.json.
-func ensureHookEntry(m map[string]any, event, matcher, command string) bool {
+// ensureHooks adds the hooks that acm needs and the file lacks, under the
+// top-level "hooks" object. New entries go last, because Codex records trust by
+// the position of an entry.
+func ensureHooks(m map[string]any, agent core.Agent) bool {
 	hooks := childMap(m, "hooks")
-	entries := anySlice(hooks[event])
+	changed := false
+	for _, spec := range agents.HookSpecs(agent) {
+		if hasHook(anySlice(hooks[spec.Event]), spec, agent) {
+			continue
+		}
+		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": spec.Command(agent)}}}
+		if spec.Matcher != "" {
+			entry["matcher"] = spec.Matcher
+		}
+		hooks[spec.Event] = append(anySlice(hooks[spec.Event]), entry)
+		changed = true
+	}
+	return changed
+}
+
+func hasHook(entries []any, spec agents.HookSpec, agent core.Agent) bool {
 	for _, e := range entries {
-		em, ok := e.(map[string]any)
+		entry, ok := e.(map[string]any)
 		if !ok {
 			continue
 		}
-		for _, h := range anySlice(em["hooks"]) {
-			hm, ok := h.(map[string]any)
-			if !ok {
-				continue
-			}
-			if cmd, ok := hm["command"].(string); ok && strings.Contains(cmd, command) {
-				return false
-			}
+		matcher, isText := entry["matcher"].(string)
+		if (isText && !spec.Selects(matcher)) || !runsCommand(entry, spec.Command(agent)) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func runsCommand(entry map[string]any, command string) bool {
+	for _, h := range anySlice(entry["hooks"]) {
+		hook, ok := h.(map[string]any)
+		if !ok {
+			continue
+		}
+		if existing, ok := hook["command"].(string); ok && strings.Contains(existing, command) {
+			return true
 		}
 	}
-	entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}}
-	if matcher != "" {
-		entry["matcher"] = matcher
-	}
-	hooks[event] = append(entries, entry)
-	return true
+	return false
 }
 
 // --- OpenCode: drop the plugin into the auto-load directory ---
@@ -277,6 +278,14 @@ func opencodePlugin(home string, apply bool) (Change, error) {
 		what = "OpenCode plugin (updated to current version)"
 	}
 	return Change{Path: path, Summary: verb(apply) + " " + what, Applied: apply}, nil
+}
+
+// OpenCodePluginOutdated reports whether an acm plugin is installed under home
+// that differs from the one in this binary.
+func OpenCodePluginOutdated(home string) (path string, outdated bool, err error) {
+	path = filepath.Join(opencodeConfigDir(home), "plugins", "acm", "server.ts")
+	text, err := readText(path)
+	return path, text != "" && text != opencodePluginSrc, err
 }
 
 // legacyOpencodePluginNote reports an OpenCode 1.x acm plugin left at

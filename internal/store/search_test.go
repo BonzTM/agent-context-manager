@@ -1,6 +1,10 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
+	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -49,15 +53,54 @@ func TestTermSnippet(t *testing.T) {
 		{"punctuation stays", "a retry_policy(x)", "retry policy", "a [retry]_[policy](x)"},
 		{"case and diacritics", "le CAFÉ noir", "cafe", "le [CAFÉ] noir"},
 		{"combining mark", "le cafe\u0301 noir", "café", "le [cafe\u0301] noir"},
-		{"late match", filler + "needle tail", "needle", "…word word word [needle] tail"},
-		{"best window wins", "alpha " + filler + "alpha beta end", "alpha beta", "…word word word [alpha] [beta] end"},
-		{"cut at both ends", filler + "needle " + filler, "needle", "…word word word [needle] " + strings.TrimSpace(strings.Repeat("word ", 8)) + "…"},
+		{"late match", filler + "needle tail", "needle", "…" + strings.Repeat("word ", 10) + "[needle] tail"},
+		{"best window wins", "alpha " + filler + "alpha beta end", "alpha beta", "…" + strings.Repeat("word ", 9) + "[alpha] [beta] end"},
+		{"cut at both ends", filler + "needle " + filler, "needle", "…" + strings.Repeat("word ", 5) + "[needle]" + strings.Repeat(" word", 6) + "…"},
 		{"no match", "plain text", "absent", "plain text"},
 		{"empty", "", "x", ""},
 	} {
 		if got := termSnippet(test.content, searchTerms(test.query)); got != test.want {
 			t.Errorf("%s: %q, want %q", test.name, got, test.want)
 		}
+	}
+}
+
+// Contentless tables cannot run snippet(), so results must not depend on which
+// function made the snippet.
+func TestTermSnippetEqualsFTS5(t *testing.T) {
+	_, db := openStore(t, filepath.Join(t.TempDir(), "acm.db"))
+	if _, err := db.sql.ExecContext(t.Context(), "CREATE VIRTUAL TABLE temp.reference USING fts5(content)"); err != nil {
+		t.Fatal(err)
+	}
+	words := []string{"alpha", "Beta", "gamma.", "Émile", "x_y", "beta:", "delta", "one", "two", "(three)", "four\n", "five.  ", "—", "alpha,beta", "1.5", "日本"}
+	random := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: reproducible test data.
+	for range 400 {
+		var text strings.Builder
+		for range random.IntN(60) {
+			text.WriteString(words[random.IntN(len(words))] + " ")
+		}
+		for _, query := range []string{"alpha", "alpha beta", "emile gamma x 5", "beta alpha delta 日本"} {
+			compareSnippet(t, db, text.String(), query)
+		}
+	}
+}
+
+func compareSnippet(t *testing.T, db *DB, content, query string) {
+	t.Helper()
+	if _, err := db.sql.ExecContext(t.Context(), "INSERT OR REPLACE INTO temp.reference (rowid, content) VALUES (1, ?)", content); err != nil {
+		t.Fatal(err)
+	}
+	var want string
+	err := db.sql.QueryRowContext(t.Context(), "SELECT snippet(reference, 0, '[', ']', '…', 12) FROM temp.reference WHERE reference MATCH ?",
+		ftsMatchExpr(query, true)).Scan(&want)
+	if errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := termSnippet(content, searchTerms(query)); got != want {
+		t.Fatalf("query %q\ntext %q\n got %q\nwant %q", query, content, got, want)
 	}
 }
 

@@ -1,7 +1,7 @@
 package store
 
 import (
-	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,8 +10,6 @@ import (
 const (
 	// snippetTokens is the length of a full-text snippet, as in acm 1.4.
 	snippetTokens = 12
-	// snippetLeadTokens is how many words before the first match a snippet shows.
-	snippetLeadTokens = 3
 	// snippetRunes bounds a snippet that is cut by length instead of by token.
 	snippetRunes = 200
 	// snippetLead is the text shown before a substring match.
@@ -35,75 +33,137 @@ func searchTerms(text string) map[string]bool {
 
 // termSnippet returns the part of content that holds the most different terms,
 // with each match in brackets. A contentless index has no text, so the snippet()
-// function of FTS5 returns NULL there.
+// function of FTS5 returns NULL there. This function chooses the same window
+// (fts5SnippetFunction in https://sqlite.org/src/file?name=ext/fts5/fts5_aux.c).
 func termSnippet(content string, terms map[string]bool) string {
-	start, found := snippetStart(content, terms)
-	if !found {
+	found := scanMatches(content, terms)
+	if len(found.matches) == 0 {
 		return truncate(content, snippetRunes)
 	}
+	start := found.bestStart()
 	var out strings.Builder
-	if start > 0 {
-		out.WriteString("…")
-	}
-	text, position, count := content[start:], 0, 0
-	for word := range tokens(text, terms) {
-		out.WriteString(text[position:word.start])
-		if word.matched == "" {
-			out.WriteString(text[word.start:word.end])
-		} else {
-			out.WriteString("[" + text[word.start:word.end] + "]")
+	index, position := 0, 0
+	for word := range tokens(content, terms) {
+		if index == start && start > 0 {
+			out.WriteString("…")
+			position = word.start
 		}
-		position = word.end
-		if count++; count == snippetTokens {
+		if index >= start {
+			out.WriteString(content[position:word.start] + bracketed(content, word))
+			position = word.end
+		}
+		if index++; index == start+snippetTokens {
 			break
 		}
 	}
-	if count < snippetTokens {
-		out.WriteString(text[position:]) // only punctuation is left
-	} else if position < len(text) {
+	if start+snippetTokens >= found.count {
+		out.WriteString(content[position:])
+	} else {
 		out.WriteString("…")
 	}
 	return out.String()
 }
 
-// snippetStart finds the first window of tokens with the most different terms,
-// and returns the offset where a snippet that shows it starts.
-func snippetStart(content string, terms map[string]bool) (start int, found bool) {
-	window := make([]token, 0, snippetTokens)
-	best := 0
+func bracketed(content string, word token) string {
+	if word.matched == "" {
+		return content[word.start:word.end]
+	}
+	return "[" + content[word.start:word.end] + "]"
+}
+
+// match is a query term at a token position.
+type match struct {
+	position int
+	term     string
+}
+
+// matchScan is what one pass over a text finds, in token positions.
+type matchScan struct {
+	matches   []match
+	sentences []int // tokens that start the text or follow "." or ":" and a space
+	count     int
+}
+
+func scanMatches(content string, terms map[string]bool) matchScan {
+	var found matchScan
 	for word := range tokens(content, terms) {
-		if len(window) == snippetTokens {
-			window = append(window[:0], window[1:]...)
+		if found.count == 0 || startsSentence(content[:word.start]) {
+			found.sentences = append(found.sentences, found.count)
 		}
-		window = append(window, word)
-		if word.matched == "" {
-			continue // only a match can improve the window
-		}
-		if score := distinctMatches(window); score > best {
-			best, start = score, leadStart(window)
-			if best == len(terms) {
-				break
-			}
-		}
-	}
-	return start, best > 0
-}
-
-func distinctMatches(window []token) int {
-	seen := make(map[string]bool, len(window))
-	for _, word := range window {
 		if word.matched != "" {
-			seen[word.matched] = true
+			found.matches = append(found.matches, match{position: found.count, term: word.matched})
 		}
+		found.count++
 	}
-	return len(seen)
+	return found
 }
 
-// leadStart returns where a snippet of a window begins: up to snippetLeadTokens
-// before the first match. The window ends with a match, which must stay inside.
-func leadStart(window []token) int {
-	first := slices.IndexFunc(window, func(word token) bool { return word.matched != "" })
-	return window[max(first-snippetLeadTokens, 0)].start
+// startsSentence needs white space after the mark, so "1.5" is not two sentences.
+func startsSentence(before string) bool {
+	text := strings.TrimRight(before, " \t\r\n")
+	return len(text) < len(before) && (strings.HasSuffix(text, ".") || strings.HasSuffix(text, ":"))
+}
+
+// Scores of FTS5: a new term outweighs everything, and a window that starts a
+// sentence beats one that does not.
+const (
+	newTermScore       = 1000
+	textStartScore     = 120
+	sentenceStartScore = 100
+)
+
+// bestStart returns the first token of the window with the best score.
+func (m matchScan) bestStart() int {
+	best, start, sentence := 0, 0, 0
+	for index, instance := range m.matches {
+		score, last := m.windowScore(index, instance.position)
+		if score > best {
+			best, start = score, m.centered(instance.position, last)
+		}
+		for sentence+1 < len(m.sentences) && m.sentences[sentence+1] <= instance.position {
+			sentence++
+		}
+		opening := m.sentences[sentence]
+		if m.count <= snippetTokens || opening >= instance.position {
+			continue
+		}
+		first := sort.Search(len(m.matches), func(i int) bool { return m.matches[i].position >= opening })
+		score, _ = m.windowScore(first, opening)
+		if opening == 0 {
+			score += textStartScore
+		} else {
+			score += sentenceStartScore
+		}
+		if score > best {
+			best, start = score, opening
+		}
+	}
+	return start
+}
+
+// windowScore scores the window that starts at a token. first is the index of its
+// first match. last is the position of its last match.
+func (m matchScan) windowScore(first, start int) (score, last int) {
+	seen := make(map[string]bool, snippetTokens)
+	for _, instance := range m.matches[first:] {
+		if instance.position >= start+snippetTokens {
+			break
+		}
+		if seen[instance.term] {
+			score++
+		} else {
+			score += newTermScore
+		}
+		seen[instance.term] = true
+		last = instance.position
+	}
+	return score, last
+}
+
+// centered places the matches in the middle of the window.
+func (m matchScan) centered(first, last int) int {
+	start := first - (snippetTokens-(last+1-first))/2
+	return max(min(start, m.count-snippetTokens), 0)
 }
 
 // tokens yields the words of text in order.

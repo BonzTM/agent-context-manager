@@ -59,8 +59,9 @@ A new package needs a row here, a rule in `.golangci.yml` and a `boundaryprobe/p
 | hook event or payload field | `internal/agents/capture.go` | `docs/integrations.md`, a test for each host |
 | transcript reconciliation, backfill | `internal/agents/transcript.go`, `internal/cli/backfill.go` | `docs/session-lifecycle.md` |
 | recall | `internal/agents/recall.go`, `internal/agents/automatic_recall.go` | `make recall-eval`, `docs/recall-evaluation.md`, the recall corpus |
+| recovery after a host compaction | `internal/agents/recovery*.go`, `internal/cli/recovery.go`, `internal/store/recovery*.go` | `docs/integrations.md`, a test for each host and both event orders |
 | OpenCode plugin | `internal/install/assets/opencode-acm.ts`, `internal/opencode/` | the replay events in `internal/install/testdata/` |
-| host installation | `internal/install/`, `internal/agents/init.go` | `internal/cli/doctor_integration.go`, `docs/integrations.md` |
+| host installation | `internal/agents/registration.go` (the list of hooks), `internal/install/`, `internal/agents/init.go` | `internal/cli/doctor_hooks.go`, `docs/integrations.md` |
 | compaction, summaries | `internal/engine/`, `internal/summarize/` | `docs/architecture.md` |
 | table, query, migration | `internal/store/` | a new file in `internal/store/migrations/`, `internal/store/rehome_schema.go`, `CHANGELOG.md` |
 | redaction, exclusion, retention | `internal/privacy/`, `internal/cli/prune.go` | `docs/security-and-privacy.md`, negative tests |
