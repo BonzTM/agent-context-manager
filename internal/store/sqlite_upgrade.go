@@ -52,6 +52,41 @@ func (s *SQLite) CountUpgradeCandidates(ctx context.Context, conversationID stri
 	return count, nil
 }
 
+// ListUnknownSummaries returns the IDs of the summaries whose origin is unknown. An
+// empty conversationID covers every conversation.
+func (s *SQLite) ListUnknownSummaries(ctx context.Context, conversationID string) (ids []string, err error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT s.id"+fromSummaries+" WHERE (? = '' OR s.conversation_id = ?) AND "+metaQuality+" = 0 ORDER BY s.id",
+		conversationID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list unknown summaries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan unknown summary: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate unknown summaries: %w", err)
+	}
+	return ids, nil
+}
+
+// ClassifySummary records what produced a summary of unknown origin. It never
+// changes a known origin.
+func (s *SQLite) ClassifySummary(ctx context.Context, summaryID string, provenance core.SummaryProvenance) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO summary_meta (summary_id, summarizer, model, quality)
+SELECT s.id, ?, ?, ?`+fromSummaries+" WHERE s.id = ? AND "+metaQuality+` = 0
+ON CONFLICT (summary_id) DO UPDATE SET summarizer = excluded.summarizer, model = excluded.model, quality = excluded.quality`,
+		provenance.Summarizer, provenance.Model, int(provenance.Quality), summaryID)
+	if err != nil {
+		return fmt.Errorf("store: classify summary: %w", err)
+	}
+	return nil
+}
+
 // RecordUpgradeAttempt moves a node that could not be upgraded behind the nodes
 // that have been tried less often. It changes nothing a reader sees.
 func (s *SQLite) RecordUpgradeAttempt(ctx context.Context, summaryID string) error {

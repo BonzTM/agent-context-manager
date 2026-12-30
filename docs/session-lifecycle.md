@@ -82,6 +82,12 @@ The output reports `attempted`, `upgraded`, `unchanged`, and `remaining`, and a 
 counts the calls that failed. Repeat the command to continue. Summary ids stay valid.
 The command exits with an error when three calls in a row fail.
 
+acm 1.4 and earlier did not record what wrote a summary. The offline upgrade
+replaces such a summary only when its text proves that acm made it: the fixed header
+of the old previews, or an exact copy of the start of its sources. It reports the
+others as `skipped`, because a model may have written them. Only `--summarizer
+claude` or `codex` replaces those.
+
 WARNING: With `--summarizer`, the command sends stored text to the provider of that
 model. Run [`acm scrub`](security-and-privacy.md#remove-stored-secrets) first if the
 database was made by acm 1.4 or earlier.

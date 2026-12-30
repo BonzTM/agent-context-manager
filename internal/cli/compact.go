@@ -157,6 +157,11 @@ func upgradeSummaries(cmd *cobra.Command, comp *engine.Compactor, provenance cor
 	if len(ids) == 0 {
 		ids = []string{""}
 	}
+	unknown, err := unknownSummaries(cmd, comp, provenance, ids)
+	if err != nil {
+		return err
+	}
+	defer func() { printUnknownSummaries(cmd, unknown) }()
 	var total engine.UpgradeResult
 	for _, id := range ids {
 		if limit == total.Attempted || total.Stopped {
@@ -179,6 +184,29 @@ func upgradeSummaries(cmd *cobra.Command, comp *engine.Compactor, provenance cor
 		return fmt.Errorf("compact: stopped because the %s summarizer kept failing: %s", provenance.Summarizer, total.FallbackReason)
 	}
 	return nil
+}
+
+// unknownSummaries prepares an offline upgrade: it counts the summaries that only
+// a model may replace. A model upgrade takes all of them.
+func unknownSummaries(cmd *cobra.Command, comp *engine.Compactor, provenance core.SummaryProvenance, ids []string) (int, error) {
+	if provenance.Quality == core.QualityModel {
+		return 0, nil
+	}
+	total := 0
+	for _, id := range ids {
+		unknown, err := comp.ClassifyLegacy(cmd.Context(), id)
+		if err != nil {
+			return total, err
+		}
+		total += unknown
+	}
+	return total, nil
+}
+
+func printUnknownSummaries(cmd *cobra.Command, unknown int) {
+	if unknown > 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "skipped=%d: their origin is not recorded, so a model may have written them; to regenerate them run: acm compact --upgrade --summarizer claude|codex\n", unknown)
+	}
 }
 
 func printUpgrade(cmd *cobra.Command, provenance core.SummaryProvenance, res engine.UpgradeResult) {

@@ -33,6 +33,8 @@ type Store interface {
 	CreateLargeFile(ctx context.Context, lf core.LargeFile) (core.LargeFile, error)
 	GetLargeFile(ctx context.Context, id string) (core.LargeFile, error)
 	ListUpgradeCandidates(ctx context.Context, conversationID string, target core.SummaryQuality, limit int) ([]core.Summary, error)
+	ListUnknownSummaries(ctx context.Context, conversationID string) ([]string, error)
+	ClassifySummary(ctx context.Context, summaryID string, provenance core.SummaryProvenance) error
 	CountUpgradeCandidates(ctx context.Context, conversationID string, target core.SummaryQuality) (int, error)
 	UpgradeSummary(ctx context.Context, in core.SummaryUpgrade) (bool, error)
 	RecordUpgradeAttempt(ctx context.Context, summaryID string) error

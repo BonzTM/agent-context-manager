@@ -89,10 +89,14 @@ func (c *Compactor) sources(ctx context.Context, messages []core.Message, fallba
 		if err != nil {
 			return nil, err
 		}
-		sources[i].Content = fmt.Sprintf("[large content offloaded -> %s (~%d tokens) at %s]\nexploration: %s",
-			file.ID, file.TokenCount, file.StorageURI, file.ExplorationSummary)
+		sources[i].Content = offloadReference(file)
 	}
 	return sources, nil
+}
+
+func offloadReference(file core.LargeFile) string {
+	return fmt.Sprintf("[large content offloaded -> %s (~%d tokens) at %s]\nexploration: %s",
+		file.ID, file.TokenCount, file.StorageURI, file.ExplorationSummary)
 }
 
 func messageSource(m core.Message) core.SummarySource {

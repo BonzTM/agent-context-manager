@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
+	"github.com/bonztm/agent-context-manager/internal/store"
 )
 
 func installStubClaude(t *testing.T, script string) {
@@ -76,6 +78,28 @@ func TestCompactUpgradeWithFailingCLIChangesNothing(t *testing.T) {
 	}
 	if after := describeSummaryJSON(t, dbPath, id); after != before {
 		t.Fatalf("failed upgrade changed the node:\n%+v\n%+v", before, after)
+	}
+}
+
+func TestOfflineUpgradeReportsSummariesOfUnknownOrigin(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "acm.db")
+	conversation := ingestLifecycleConversation(t, dbPath, "s", "sealed-marker", true)
+	id := summaryForMarker(t, dbPath, "sealed-marker")
+	db, err := store.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.SQL().ExecContext(t.Context(), "DELETE FROM summary_meta; UPDATE summaries SET content = 'The user described the history.'") // as a model wrote it for acm 1.4
+	if err = errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	before := describeSummaryJSON(t, dbPath, id)
+	out := runACM(t, dbPath, "", "compact", "--upgrade", conversation)
+	if !strings.Contains(out, "attempted=0") || !strings.Contains(out, "skipped=1: their origin is not recorded") {
+		t.Fatalf("output = %q", out)
+	}
+	if after := describeSummaryJSON(t, dbPath, id); after != before {
+		t.Fatalf("a summary of unknown origin changed: %+v", after)
 	}
 }
 
