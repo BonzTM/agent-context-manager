@@ -32,7 +32,7 @@ The linter enforces this map, and `make boundary-check` proves it. See [ADR 0005
 | Package | Owns | May import from the project |
 |---|---|---|
 | `cmd/acm` | process start, signals, exit code | `cli` |
-| `internal/cli` | commands, wiring, `doctor` | everything except `testutil` |
+| `internal/cli` | commands, wiring, `doctor` | everything except `testutil` and `recalleval` |
 | `internal/core` | domain types, the service and its interfaces | nothing |
 | `internal/store` | SQL, migrations, backup | `core` |
 | `internal/engine` | compaction and window assembly | `core`, `explore` |
@@ -44,6 +44,7 @@ The linter enforces this map, and `make boundary-check` proves it. See [ADR 0005
 | `internal/install` | host configuration files, the embedded OpenCode plugin | `agents`, `core` |
 | `internal/llmmap` | resumable batch processing | nothing |
 | `internal/agentmap` | read-only host agents for `acm map` | `summarize` |
+| `internal/recalleval` | the recall evaluation; its tests replay hook events through a built `acm` | nothing |
 | `internal/config`, `internal/tokens`, `internal/buildinfo` | settings, estimates, version | nothing |
 | `internal/testutil` | test helpers; only tests import it | nothing |
 
@@ -57,7 +58,7 @@ A new package needs a row here, a rule in `.golangci.yml` and a `boundaryprobe/p
 |---|---|---|
 | hook event or payload field | `internal/agents/capture.go` | `docs/integrations.md`, a test for each host |
 | transcript reconciliation, backfill | `internal/agents/transcript.go`, `internal/cli/backfill.go` | `docs/session-lifecycle.md` |
-| recall | `internal/agents/recall.go`, `internal/agents/automatic_recall.go` | `docs/recall-evaluation.md`, the recall corpus |
+| recall | `internal/agents/recall.go`, `internal/agents/automatic_recall.go` | `make recall-eval`, `docs/recall-evaluation.md`, the recall corpus |
 | OpenCode plugin | `internal/install/assets/opencode-acm.ts`, `internal/opencode/` | the replay events in `internal/install/testdata/` |
 | host installation | `internal/install/`, `internal/agents/init.go` | `internal/cli/doctor_integration.go`, `docs/integrations.md` |
 | compaction, summaries | `internal/engine/`, `internal/summarize/` | `docs/architecture.md` |

@@ -16,5 +16,6 @@ import (
 	_ "github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 
+	_ "github.com/bonztm/agent-context-manager/internal/recalleval"
 	_ "github.com/bonztm/agent-context-manager/internal/testutil"
 )

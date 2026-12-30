@@ -144,6 +144,13 @@ linters:
             - github.com/bonztm/agent-context-manager/internal/privacy$
           deny:
             - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "privacy filters core input and knows no adapter"}
+        recalleval:
+          list-mode: lax
+          files: ["**/internal/recalleval/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/recalleval$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "the scoring is pure; its tests run acm as a process"}
         store:
           list-mode: lax
           files: ["**/internal/store/**", "!$test"]
@@ -180,6 +187,7 @@ linters:
           files: ["$all", "!$test"]
           deny:
             - {pkg: github.com/bonztm/agent-context-manager/internal/testutil, desc: "testutil is for tests only"}
+            - {pkg: github.com/bonztm/agent-context-manager/internal/recalleval, desc: "recalleval measures acm and is no part of it"}
         # The database has one home. Tests may use it to look at the result.
         database:
           list-mode: lax

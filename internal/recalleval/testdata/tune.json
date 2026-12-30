@@ -1,0 +1,2222 @@
+{
+ "split": "tune",
+ "project": "harbor",
+ "lexicon": {
+  "components": [
+   "label renderer",
+   "carrier adapter",
+   "rate cache",
+   "manifest writer",
+   "address checker",
+   "customs form builder",
+   "tracking poller",
+   "webhook dispatcher"
+  ],
+  "settings": [
+   "retry limit",
+   "timeout",
+   "batch size",
+   "cache lifetime",
+   "queue depth",
+   "page size",
+   "worker count",
+   "poll interval"
+  ],
+  "files": [
+   "internal/label/render.go",
+   "internal/carrier/adapter.go",
+   "internal/rates/cache.go",
+   "internal/manifest/writer.go",
+   "internal/address/check.go",
+   "internal/customs/form.go",
+   "internal/tracking/poll.go",
+   "internal/webhook/dispatch.go"
+  ],
+  "commands": [
+   "go test -run Case",
+   "grep -n Limit",
+   "tail -n 200",
+   "go vet",
+   "sed -n 1,200p"
+  ],
+  "requests": [
+   "Tidy the error wrapping in the %[1]s, then run the tests for %[2]s.",
+   "Please look at %[2]s and shorten the longest function of the %[1]s.",
+   "The %[1]s logs too much at startup. Move the noisy lines in %[2]s to debug level.",
+   "Add a table test for the empty input case of the %[1]s in %[2]s.",
+   "Rename the confusing receiver in %[2]s and keep the %[1]s behaviour the same."
+  ],
+  "findings": [
+   "I read %[3]s and the %[1]s takes its %[2]s from the constructor, so nothing global is involved.",
+   "The %[2]s of the %[1]s stays at %[4]d, which matches the existing test.",
+   "The tests for the %[1]s pass after the change to %[3]s.",
+   "I left the %[2]s alone because the %[1]s does not own it.",
+   "One case in %[3]s was slow because the %[1]s waited for the full %[2]s of %[4]d."
+  ]
+ },
+ "scenarios": [
+  {
+   "id": "claude-earlier-sessions",
+   "host": "claude-code",
+   "facts": {
+    "dhl_timeout": [
+     "twelve seconds for the Parcelhop carrier"
+    ],
+    "zpl_dpi": [
+     "203 dots per inch"
+    ],
+    "no_float_money": [
+     "store every price as integer minor units"
+    ],
+    "sandbox_acct": [
+     "HBR-7741-QX"
+    ],
+    "flaky_cause": [
+     "the fake clock was shared between parallel subtests"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "a1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "The carrier calls hang in production when a partner is slow. Work out a sensible per-carrier timeout for the adapter and write down why, because I do not want one value for everybody."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "tail -n 300 logs/carrier.log"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 180,
+         "seed": 11
+        }
+       }
+      },
+      {
+       "assistant": "The slow tail is one partner only. I set the timeout to twelve seconds for the Parcelhop carrier and kept five seconds for the other four. Parcelhop answers its label endpoint in up to eleven seconds during the evening peak, so a shorter value would cancel good requests and create duplicate labels."
+      },
+      {
+       "user": "Good. Also, a rule for all money code in this repo: store every price as integer minor units, never as a float, and convert only when a template prints it."
+      },
+      {
+       "assistant": "Understood. The rate cache and the customs form builder already use integers. I changed the surcharge calculation, which was the last place with a float."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 101
+       }
+      }
+     ]
+    },
+    {
+     "id": "a2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 102
+       }
+      },
+      {
+       "user": "Labels come out blurry on the new thermal printers at the second warehouse. Find out what the renderer assumes about them."
+      },
+      {
+       "tool": {
+        "name": "Read",
+        "input": {
+         "file_path": "internal/label/render.go"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 90,
+         "seed": 12
+        }
+       }
+      },
+      {
+       "assistant": "The renderer assumed 300 dots per inch. The new thermal printers are 203 dots per inch, so the firmware scaled the bitmap and blurred the bars. I made the density a property of the printer profile and set it for the second warehouse."
+      },
+      {
+       "user": "TestDispatchRetries fails about once in twenty runs in CI. Please find the real reason and do not just add a sleep."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test -run TestDispatchRetries -count=50 ./internal/webhook"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 70,
+         "seed": 13
+        }
+       }
+      },
+      {
+       "assistant": "Found it: the fake clock was shared between parallel subtests, so one subtest advanced the time of another. Each subtest now makes its own clock, and 400 runs passed."
+      },
+      {
+       "user": "For the partner sandbox use account HBR-7741-QX. It is not a secret, it only works against their test host."
+      },
+      {
+       "assistant": "Noted. I put the account into the sandbox example file and left the production configuration untouched."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 103
+       }
+      }
+     ]
+    },
+    {
+     "id": "a3",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 104
+       }
+      },
+      {
+       "user": "I am adding a new partner to the carrier adapter. What timeout did we settle on for Parcelhop, and for what reason?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "dhl_timeout"
+        ]
+       }
+      },
+      {
+       "assistant": "I will use the per-carrier table for the new partner too."
+      },
+      {
+       "user": "Which sandbox account do we use against the partner test host?",
+       "probe": {
+        "category": "rare_identifier",
+        "need": [
+         "sandbox_acct"
+        ]
+       }
+      },
+      {
+       "assistant": "I will add it to the smoke test."
+      },
+      {
+       "user": "Thanks, that is all clear. Go ahead and commit it.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "git commit -am 'add partner'"
+        },
+        "output": "[main 1f2e3d4] add partner\n 3 files changed, 41 insertions(+)"
+       }
+      },
+      {
+       "assistant": "Committed."
+      },
+      {
+       "user": "Write a function that reverses a slice of strings in place, with a small test.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Done, in internal/label/slices.go with three cases."
+      },
+      {
+       "user": "How should amounts be represented in the refund model that I am about to write?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "no_float_money"
+        ]
+       }
+      },
+      {
+       "assistant": "I will follow the existing rule."
+      },
+      {
+       "user": "Before I buy more hardware: what resolution do the thermal printers at the second warehouse have?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "zpl_dpi"
+        ]
+       }
+      },
+      {
+       "assistant": "I will note it in the purchase request."
+      },
+      {
+       "user": "Our nightly build is unreliable again. Did an intermittent failure like that ever turn out to have a concurrency reason?",
+       "probe": {
+        "category": "lexical_gap",
+        "need": [
+         "flaky_cause"
+        ],
+        "expected_miss": "The question and the answer share no content word."
+       }
+      },
+      {
+       "assistant": "I will check the new failure first."
+      },
+      {
+       "user": "Rename the variable tmp to buffer in the file that is open and run gofmt.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Renamed and formatted."
+      },
+      {
+       "user": "What is the difference between a buffered and an unbuffered channel in Go?",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "An unbuffered send waits for a receiver. A buffered send waits only when the buffer is full."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "claude-reversed-decisions",
+   "host": "claude-code",
+   "facts": {
+    "idem_old": [
+     "keep the idempotency keys in Redis with a one day expiry"
+    ],
+    "idem_new": [
+     "idempotency keys live in the Postgres table label_requests"
+    ],
+    "queue_old": [
+     "use NATS for the manifest queue"
+    ],
+    "queue_new": [
+     "the manifest queue stays a plain Postgres table with SKIP LOCKED"
+    ],
+    "name_old": [
+     "call the endpoint /v2/shipments/bulk"
+    ],
+    "name_new": [
+     "the endpoint is /v2/shipment-batches"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "b1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "We need idempotency for label creation. Pick a place for the keys and explain the trade-off."
+      },
+      {
+       "assistant": "My proposal is to keep the idempotency keys in Redis with a one day expiry. It is fast, the expiry is built in, and a lost key only costs one duplicate label, which support can void."
+      },
+      {
+       "user": "Fine, build it like that."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test ./internal/label/..."
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 60,
+         "seed": 21
+        }
+       }
+      },
+      {
+       "assistant": "The idempotency middleware is in place and its tests pass."
+      },
+      {
+       "user": "For the async part of the manifests, compare the options for a queue."
+      },
+      {
+       "assistant": "I would use NATS for the manifest queue. The volume is small, but redelivery and consumer groups come for free, and the team already runs it for tracking events."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 201
+       }
+      }
+     ]
+    },
+    {
+     "id": "b2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 202
+       }
+      },
+      {
+       "user": "Change of plan after the incident review. A Redis failover lost keys and we printed 312 duplicate labels. From now on the idempotency keys live in the Postgres table label_requests, in the same transaction as the label row."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test ./internal/label/..."
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 64,
+         "seed": 22
+        }
+       }
+      },
+      {
+       "assistant": "I moved the keys into the label transaction and removed the Redis client from this package. A failover can no longer separate a key from its label."
+      },
+      {
+       "user": "Same thinking for the queue: no new broker. The manifest queue stays a plain Postgres table with SKIP LOCKED, and we revisit that above fifty manifests per second."
+      },
+      {
+       "assistant": "Done. I removed the broker client from go.mod and documented the limit of fifty manifests per second next to the table."
+      },
+      {
+       "user": "For the bulk API, call the endpoint /v2/shipments/bulk and accept up to 500 rows."
+      },
+      {
+       "assistant": "Added with a limit of 500 rows."
+      },
+      {
+       "user": "The API review rejected that name. The endpoint is /v2/shipment-batches now, a normal resource that clients can poll."
+      },
+      {
+       "assistant": "Renamed in the router, the OpenAPI file and the client."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 203
+       }
+      }
+     ]
+    },
+    {
+     "id": "b3",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 204
+       }
+      },
+      {
+       "user": "Where do we store the idempotency keys for label creation? I need to add a cleanup job for them.",
+       "probe": {
+        "category": "reversed_decision",
+        "need": [
+         "idem_new"
+        ],
+        "forbid": [
+         "idem_old"
+        ]
+       }
+      },
+      {
+       "assistant": "I will write the cleanup job against that store."
+      },
+      {
+       "user": "Which queue does the manifest writer use today?",
+       "probe": {
+        "category": "reversed_decision",
+        "need": [
+         "queue_new"
+        ],
+        "forbid": [
+         "queue_old"
+        ]
+       }
+      },
+      {
+       "assistant": "I will reuse it for the export."
+      },
+      {
+       "user": "Yes, do that.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Started."
+      },
+      {
+       "user": "What path should the mobile client call to submit many shipments at once?",
+       "probe": {
+        "category": "reversed_decision",
+        "need": [
+         "name_new"
+        ],
+        "forbid": [
+         "name_old"
+        ]
+       }
+      },
+      {
+       "assistant": "I will update the client constant."
+      },
+      {
+       "user": "Create a branch named feature/export-cleanup and switch to it.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "git switch -c feature/export-cleanup"
+        },
+        "output": "Switched to a new branch 'feature/export-cleanup'"
+       }
+      },
+      {
+       "assistant": "Done."
+      },
+      {
+       "user": "Explain what SELECT FOR UPDATE does in one paragraph, for the wiki.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "It locks the selected rows until the transaction ends, so that a second transaction waits before it changes them."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "claude-automation-noise",
+   "host": "claude-code",
+   "facts": {
+    "coverage": [
+     "the customs package needs at least 85 percent coverage"
+    ],
+    "shard": [
+     "split the tracking poller into six shards"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "c1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Agreement with the compliance team: the customs package needs at least 85 percent coverage before we may ship to Norway."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test -cover ./internal/customs/..."
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 80,
+         "seed": 31
+        }
+       }
+      },
+      {
+       "assistant": "It is at 71 percent now. The missing part is the tariff code fallback, and I will add tests for that."
+      },
+      {
+       "user": "The tracking poller falls behind on Mondays. Suggest something that needs no new infrastructure."
+      },
+      {
+       "assistant": "I suggest that we split the tracking poller into six shards by the hash of the shipment ID. One shard then handles about 900 parcels per minute, well below the limit of the partner."
+      },
+      {
+       "filler": {
+        "turns": 4,
+        "seed": 301
+       }
+      }
+     ]
+    },
+    {
+     "id": "c2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 302
+       }
+      },
+      {
+       "user": "Run the complete test suite for the customs package and the tracking poller in the background and carry on with the linter findings."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test ./internal/customs/... ./internal/tracking/... &"
+        },
+        "output": "Command running in background with ID: b0001fa"
+       }
+      },
+      {
+       "assistant": "The tests run in the background. I continue with the linter findings in the label renderer."
+      },
+      {
+       "user": "<task-notification>\n<task-id>b0001fa</task-id>\n<tool-use-id>toolu_synthetic01</tool-use-id>\n<output-file>/tmp/synthetic/tasks/b0001fa.output</output-file>\n<status>completed</status>\n<summary>Background command \"Run the customs package tests\" completed (exit code 0)</summary>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "The customs tests passed."
+      },
+      {
+       "user": "<task-notification>\n<task-id>b0002fa</task-id>\n<tool-use-id>toolu_synthetic02</tool-use-id>\n<output-file>/tmp/synthetic/tasks/b0002fa.output</output-file>\n<status>completed</status>\n<summary>Background command \"Run the tracking poller tests with race detector\" completed (exit code 0)</summary>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "The tracking tests passed as well."
+      },
+      {
+       "user": "<task-notification>\n<task-id>b0003fa</task-id>\n<tool-use-id>toolu_synthetic03</tool-use-id>\n<output-file>/tmp/synthetic/tasks/b0003fa.output</output-file>\n<status>completed</status>\n<summary>Agent \"Review the webhook dispatcher retry limit\" completed</summary>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "tool": {
+        "name": "Read",
+        "input": {
+         "file_path": "/tmp/synthetic/tasks/b0003fa.output"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 60,
+         "seed": 33
+        }
+       }
+      },
+      {
+       "assistant": "The review found nothing that blocks the change."
+      },
+      {
+       "user": "What coverage did compliance ask for in the customs package?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "coverage"
+        ]
+       }
+      },
+      {
+       "assistant": "I will add the check to CI."
+      },
+      {
+       "user": "<task-notification>\n<task-id>b0004fa</task-id>\n<tool-use-id>toolu_synthetic04</tool-use-id>\n<output-file>/tmp/synthetic/tasks/b0004fa.output</output-file>\n<status>failed</status>\n<summary>Background command \"Build the label renderer container image\" failed (exit code 1)</summary>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "tail -n 80 /tmp/synthetic/tasks/b0004fa.output"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 80,
+         "seed": 34
+        }
+       }
+      },
+      {
+       "assistant": "The build ran out of disk space. I pruned the build cache and started it again."
+      },
+      {
+       "user": "<task-notification>\n<task-id>b0005fa</task-id>\n<tool-use-id>toolu_synthetic05</tool-use-id>\n<output-file>/tmp/synthetic/tasks/b0005fa.output</output-file>\n<status>completed</status>\n<summary>Background command \"Build the label renderer container image\" completed (exit code 0)</summary>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "The image is built."
+      },
+      {
+       "user": "<task-notification>\n<task-id>m0006fa</task-id>\n<summary>Monitor event: \"carrier adapter error rate\"</summary>\n<event>carrier adapter error rate 0.2 percent, rate cache hit ratio 93 percent, queue depth 14</event>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "The error rate is normal. Nothing to do."
+      },
+      {
+       "user": "How did we want to scale the tracking poller?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "shard"
+        ]
+       }
+      },
+      {
+       "assistant": "I will start with the hash function."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "claude-long-session",
+   "host": "claude-code",
+   "facts": {
+    "tz_live": [
+     "pickup windows are always in the time zone of the depot"
+    ],
+    "pdf_live": [
+     "gotenberg leaks a file handle for each failed render"
+    ],
+    "limit_live": [
+     "reject addresses longer than 35 characters per line"
+    ],
+    "vat_old": [
+     "the Swiss export needs the tariff number on page two"
+    ],
+    "fuel_old": [
+     "the fuel surcharge changes on the first Monday of the month"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "d0",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Two business rules from finance. First, the fuel surcharge changes on the first Monday of the month, not on the first day. Second, the Swiss export needs the tariff number on page two of the form, or customs returns the parcel."
+      },
+      {
+       "assistant": "I recorded both rules in the package documentation of the rate cache and of the customs form builder."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 401
+       }
+      }
+     ]
+    },
+    {
+     "id": "d1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "New task: pickup scheduling. Requirement from operations: pickup windows are always in the time zone of the depot, never in the zone of the customer. Start with the data model."
+      },
+      {
+       "tool": {
+        "name": "Read",
+        "input": {
+         "file_path": "internal/tracking/poll.go"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 120,
+         "seed": 41
+        }
+       }
+      },
+      {
+       "assistant": "The model stores an instant and the zone name of the depot. A pickup window is computed from both when it is read."
+      },
+      {
+       "user": "The PDF export runs out of descriptors after a few hours. Investigate."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "lsof -p 4242 | head -200"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 160,
+         "seed": 42
+        }
+       }
+      },
+      {
+       "assistant": "The cause is outside our code: gotenberg leaks a file handle for each failed render. Failed renders come from empty item lists, so I now refuse those before the call."
+      },
+      {
+       "user": "Partners complain about cut address lines. The label standard says that we must reject addresses longer than 35 characters per line instead of cutting them."
+      },
+      {
+       "assistant": "The address checker now returns a field error with the line number and the length."
+      },
+      {
+       "filler": {
+        "turns": 14,
+        "seed": 402,
+        "sentences": 18
+       }
+      },
+      {
+       "user": "In which time zone do we express the pickup windows? I am writing the API docs.",
+       "probe": {
+        "category": "live_context",
+        "live": [
+         "tz_live"
+        ]
+       }
+      },
+      {
+       "assistant": "In the zone of the depot. I added a sentence to the API docs."
+      },
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 403
+       }
+      },
+      {
+       "user": "Remind me why the PDF export ran out of descriptors.",
+       "probe": {
+        "category": "live_context",
+        "live": [
+         "pdf_live"
+        ]
+       }
+      },
+      {
+       "assistant": "The renderer leaked one handle for each failed render. We now refuse empty item lists before the call."
+      },
+      {
+       "user": "When does the fuel surcharge change? I need to schedule the import.",
+       "probe": {
+        "category": "repeated_topic",
+        "need": [
+         "fuel_old"
+        ]
+       }
+      },
+      {
+       "assistant": "I will schedule the import for that day."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 404
+       }
+      },
+      {
+       "user": "I am back at the fuel surcharge import. On which day does the surcharge change again?",
+       "probe": {
+        "category": "repeated_topic",
+        "need": [
+         "fuel_old"
+        ]
+       }
+      },
+      {
+       "assistant": "The schedule uses that day."
+      },
+      {
+       "user": "What happens with an address line that is longer than the label standard allows?",
+       "probe": {
+        "category": "live_context",
+        "live": [
+         "limit_live"
+        ]
+       }
+      },
+      {
+       "assistant": "The checker rejects it with a field error."
+      },
+      {
+       "user": "One more time about the fuel surcharge change day: does the import run before or after it?",
+       "probe": {
+        "category": "repeated_topic",
+        "need": [
+         "fuel_old"
+        ]
+       }
+      },
+      {
+       "assistant": "It runs one hour after midnight on that day."
+      },
+      {
+       "user": "Show me the diff.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "git diff --stat"
+        },
+        "output": " internal/address/check.go | 22 +++++\n 1 file changed, 22 insertions(+)"
+       }
+      },
+      {
+       "assistant": "One file changed, 22 lines added."
+      },
+      {
+       "user": "What does customs want on the form for Switzerland?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "vat_old"
+        ]
+       }
+      },
+      {
+       "assistant": "I will check the layout of the form."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "claude-mid-task-compaction",
+   "host": "claude-code",
+   "facts": {
+    "req": [
+     "make the bulk import resumable after a crash"
+    ],
+    "con": [
+     "do not change the public CSV format"
+    ],
+    "con2": [
+     "memory must stay below 256 megabytes for a file with two million rows"
+    ],
+    "fix": [
+     "the cursor is written in the same transaction as the rows"
+    ],
+    "ident": [
+     "import_cursor_v3"
+    ],
+    "fail": [
+     "COPY with a savepoint per chunk was four times slower"
+    ],
+    "openq": [
+     "whether a partial file may be retried by a different worker"
+    ],
+    "req2": [
+     "report progress on stderr every ten seconds"
+    ],
+    "fail2": [
+     "pgx batch mode deadlocked with two workers"
+    ],
+    "ident2": [
+     "ERR_CHUNK_GAP_0419"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "e0",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 501
+       }
+      }
+     ]
+    },
+    {
+     "id": "e1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Please make the bulk import resumable after a crash. Two constraints: do not change the public CSV format, and memory must stay below 256 megabytes for a file with two million rows."
+      },
+      {
+       "tool": {
+        "name": "Read",
+        "input": {
+         "file_path": "internal/manifest/writer.go"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 140,
+         "seed": 51
+        }
+       }
+      },
+      {
+       "assistant": "I start with a cursor per file. First I measure the current writer."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test -bench Import ./internal/manifest"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 110,
+         "seed": 52
+        }
+       }
+      },
+      {
+       "assistant": "The first attempt failed on speed: COPY with a savepoint per chunk was four times slower than the plain writer, so I dropped that approach."
+      },
+      {
+       "tool": {
+        "name": "Edit",
+        "input": {
+         "file_path": "internal/manifest/writer.go",
+         "new_string": "const cursorTable = \"import_cursor_v3\""
+        },
+        "output": "The file has been updated."
+       }
+      },
+      {
+       "assistant": "The cursor table is import_cursor_v3. The design that works: the cursor is written in the same transaction as the rows, so a crash can never leave them apart. One question is open: whether a partial file may be retried by a different worker. That depends on the lease, and I have not decided it."
+      },
+      {
+       "filler": {
+        "turns": 8,
+        "seed": 502,
+        "sentences": 12,
+        "lines": 900
+       }
+      },
+      {
+       "user": "Continue with the lease and then the metrics."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test ./internal/manifest/..."
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 130,
+         "seed": 53
+        }
+       }
+      },
+      {
+       "assistant": "The lease tests need a second worker. I am writing that helper now."
+      },
+      {
+       "compact": {
+        "trigger": "auto",
+        "summary": "The user wants a bulk import that can resume. The assistant built a cursor for the manifest writer and is now working on the lease tests with a helper for a second worker. All tests of the manifest package pass so far.",
+        "evidence": {
+         "request": [
+          "req"
+         ],
+         "constraint": [
+          "con",
+          "con2"
+         ],
+         "resolution": [
+          "fix"
+         ],
+         "identifier": [
+          "ident"
+         ],
+         "failed_attempt": [
+          "fail"
+         ],
+         "open_question": [
+          "openq"
+         ]
+        },
+        "keep": 5
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test ./internal/manifest/..."
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 60,
+         "seed": 54
+        }
+       }
+      },
+      {
+       "assistant": "The helper for the second worker is done and the lease tests pass."
+      },
+      {
+       "user": "What was the memory limit for the import again?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "con2"
+        ]
+       }
+      },
+      {
+       "assistant": "The benchmark checks it now."
+      },
+      {
+       "user": "Why did we not use savepoints with COPY for the chunks?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "fail"
+        ]
+       }
+      },
+      {
+       "assistant": "I added that reason as a comment."
+      },
+      {
+       "user": "ok",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "I continue with the metrics."
+      },
+      {
+       "user": "Also report progress on stderr every ten seconds, so that operators can see that it is alive."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test -race ./internal/manifest/..."
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 90,
+         "seed": 55
+        }
+       }
+      },
+      {
+       "assistant": "Progress works. While testing the parallel path I saw that pgx batch mode deadlocked with two workers, so the writer uses one statement per chunk. A missing chunk now returns ERR_CHUNK_GAP_0419."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 503
+       }
+      },
+      {
+       "compact": {
+        "trigger": "auto",
+        "summary": "The session continued the resumable bulk import. The lease is finished, progress output was added and the parallel path was tested. Next step is the operator guide.",
+        "evidence": {
+         "request": [
+          "req",
+          "req2"
+         ],
+         "constraint": [
+          "con"
+         ],
+         "identifier": [
+          "ident2"
+         ],
+         "failed_attempt": [
+          "fail2"
+         ]
+        },
+        "keep": 6,
+        "start_first": true
+       }
+      },
+      {
+       "user": "Write the operator guide. Which error code does a missing chunk return?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "ident2"
+        ]
+       }
+      },
+      {
+       "assistant": "The guide has a section for it."
+      },
+      {
+       "user": "Which table holds the cursor of the bulk import?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "ident"
+        ]
+       }
+      },
+      {
+       "assistant": "I added the table to the guide."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "codex-tool-output",
+   "host": "codex",
+   "facts": {
+    "p99": [
+     "p99=1840ms at 64 connections"
+    ],
+    "sha": [
+     "9c41e7d2b6"
+    ],
+    "enc": [
+     "windows-1257"
+    ],
+    "seam": [
+     "the gateway strips the Idempotency-Key header"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "f1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Run the load test against staging and keep the output, I will look at it later."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "k6 run load/label.js"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 240,
+         "seed": 61,
+         "plant": "summary: label endpoint p99=1840ms at 64 connections, error rate 0.4 percent",
+         "at": 171
+        }
+       }
+      },
+      {
+       "assistant": "The load test finished. The output is in the session, and I changed nothing."
+      },
+      {
+       "user": "Bisect the regression in the address checker."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "git bisect run go test ./internal/address"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 90,
+         "seed": 62,
+         "plant": "9c41e7d2b6 is the first bad commit: address checker trims the unit number",
+         "at": 77
+        }
+       }
+      },
+      {
+       "assistant": "The bisect finished and I reverted the commit that it named."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 601
+       }
+      }
+     ]
+    },
+    {
+     "id": "f2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 602
+       }
+      },
+      {
+       "user": "Inspect the files that the Baltic partner uploads. Some names are garbled."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "file --mime-encoding samples/*"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 70,
+         "seed": 63,
+         "plant": "samples/baltic_partner_04.csv: text/csv; charset=windows-1257",
+         "at": 33
+        }
+       }
+      },
+      {
+       "assistant": "The garbled files use a legacy charset. The reader now detects it and converts the content."
+      },
+      {
+       "user": "Webhook retries create duplicates although we send a key. Trace one request through the stack."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "curl -v https://staging.example.test/hook"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 100,
+         "seed": 64
+        }
+       }
+      },
+      {
+       "assistant": "The trace explains it: the gateway strips the Idempotency-Key header on retries, so the receiver sees each retry as a new call. The fix belongs in the gateway configuration."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 603
+       }
+      }
+     ]
+    },
+    {
+     "id": "f3",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "What p99 did the label endpoint have in the staging load test?",
+       "probe": {
+        "category": "tool_only",
+        "need": [
+         "p99"
+        ]
+       }
+      },
+      {
+       "assistant": "I will use it as the baseline for the new run."
+      },
+      {
+       "user": "Which commit did the bisect name for the address checker regression?",
+       "probe": {
+        "category": "tool_only",
+        "need": [
+         "sha"
+        ]
+       }
+      },
+      {
+       "assistant": "I will reference it in the changelog."
+      },
+      {
+       "user": "Looks good, continue.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Continuing with the changelog."
+      },
+      {
+       "user": "Which charset did the Baltic partner files have?",
+       "probe": {
+        "category": "tool_only",
+        "need": [
+         "enc"
+        ]
+       }
+      },
+      {
+       "assistant": "I will add a fixture with that charset."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 604
+       }
+      }
+     ]
+    },
+    {
+     "id": "f2",
+     "start": "resume",
+     "steps": [
+      {
+       "user": "Let us finish the webhook duplicates. Convert the trace into a ticket for the platform team.",
+       "probe": {
+        "category": "resumed_session",
+        "live": [
+         "seam"
+        ]
+       }
+      },
+      {
+       "assistant": "The ticket describes the missing header on retries and asks for a change of the gateway configuration."
+      },
+      {
+       "user": "Add the load test number for the label endpoint to that ticket.",
+       "probe": {
+        "category": "resumed_session",
+        "need": [
+         "p99"
+        ]
+       }
+      },
+      {
+       "assistant": "Added."
+      },
+      {
+       "user": "Generate a random UUID for the ticket reference.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "uuidgen"
+        },
+        "output": "00000000-0000-4000-8000-000000000001"
+       }
+      },
+      {
+       "assistant": "Added to the ticket."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "codex-compaction",
+   "host": "codex",
+   "facts": {
+    "req": [
+     "replace the hand written tariff parser"
+    ],
+    "con": [
+     "keep the old parser behind a flag until March"
+    ],
+    "fix": [
+     "the new parser reads the table once and binary searches it"
+    ],
+    "ident": [
+     "HARBOR_TARIFF_ENGINE"
+    ],
+    "fail": [
+     "a generated regular expression needed nine seconds to compile"
+    ],
+    "openq": [
+     "who approves the removal of the 2019 tariff table"
+    ],
+    "old": [
+     "tariff codes keep their leading zero"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "g0",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Bug: tariff codes lose digits. For the record, tariff codes keep their leading zero everywhere, so they are strings and not numbers."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test ./internal/customs"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 50,
+         "seed": 71
+        }
+       }
+      },
+      {
+       "assistant": "The importer parsed them as integers. It now uses strings, and a test covers a code that starts with zero."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 701
+       }
+      }
+     ]
+    },
+    {
+     "id": "g1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Your task is to replace the hand written tariff parser. Please keep the old parser behind a flag until March, because finance compares both results."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "wc -l internal/customs/*.go"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 80,
+         "seed": 72
+        }
+       }
+      },
+      {
+       "assistant": "I looked at the table. A generated regular expression needed nine seconds to compile, so that idea is out."
+      },
+      {
+       "user": "What do you suggest instead?"
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test -bench Tariff ./internal/customs"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 60,
+         "seed": 73
+        }
+       }
+      },
+      {
+       "assistant": "The new parser reads the table once and binary searches it. The benchmark dropped from 40 to 3 microseconds. The flag is HARBOR_TARIFF_ENGINE. Still open is who approves the removal of the 2019 tariff table."
+      },
+      {
+       "filler": {
+        "turns": 6,
+        "seed": 702,
+        "sentences": 12,
+        "lines": 700
+       }
+      },
+      {
+       "user": "Wire it into the form builder next."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go build ./..."
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 40,
+         "seed": 74
+        }
+       }
+      },
+      {
+       "compact": {
+        "trigger": "auto",
+        "summary": "",
+        "evidence": {
+         "request": [
+          "req"
+         ],
+         "constraint": [
+          "con"
+         ],
+         "resolution": [
+          "fix"
+         ],
+         "identifier": [
+          "ident"
+         ],
+         "failed_attempt": [
+          "fail"
+         ],
+         "open_question": [
+          "openq"
+         ]
+        }
+       }
+      },
+      {
+       "tool": {
+        "name": "apply_patch",
+        "input": {
+         "command": "*** Update File: internal/customs/form.go"
+        },
+        "output": "Done!"
+       }
+      },
+      {
+       "assistant": "The form builder uses the new engine when the flag is set."
+      },
+      {
+       "user": "What is the environment variable that selects the tariff engine?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "ident"
+        ]
+       }
+      },
+      {
+       "assistant": "I added it to the example file."
+      },
+      {
+       "user": "Did we try a regular expression for the tariff table, and what was the result?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "fail"
+        ]
+       }
+      },
+      {
+       "assistant": "I wrote it into the decision record."
+      },
+      {
+       "user": "Can I store tariff codes as integers to save space?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "old"
+        ]
+       }
+      },
+      {
+       "assistant": "I will keep the current column type."
+      },
+      {
+       "user": "Run gofmt and nothing else.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Done."
+      },
+      {
+       "user": "Summarize the pros and cons of trunk based development for a slide.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Short branches reduce merge work. They need good tests and feature flags."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "opencode-archived-window",
+   "host": "opencode",
+   "facts": {
+    "ret": [
+     "raw carrier responses are deleted after 30 days"
+    ],
+    "bus": [
+     "publish shipment events only after the commit"
+    ],
+    "live": [
+     "the dashboard refreshes every 45 seconds"
+    ],
+    "ident": [
+     "harbor-replica-eu-3"
+    ],
+    "req": [
+     "build a read model for the operations dashboard"
+    ],
+    "con": [
+     "no query may touch the primary database"
+    ],
+    "gap": [
+     "we chose a materialized view because the join took too long"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "h0",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Privacy decision: raw carrier responses are deleted after 30 days. Parsed data stays."
+      },
+      {
+       "assistant": "I added a retention job for the raw table and a test with a response of 31 days."
+      },
+      {
+       "user": "Our consumers saw shipments that were rolled back. Fix the order: publish shipment events only after the commit."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "go test ./internal/webhook"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 50,
+         "seed": 81
+        }
+       }
+      },
+      {
+       "assistant": "Events now go through an outbox table, and a rollback leaves no event."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 801
+       }
+      }
+     ]
+    },
+    {
+     "id": "h1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Please build a read model for the operations dashboard. One hard rule: no query may touch the primary database."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "psql -c '\\d+ shipments'"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 150,
+         "seed": 82,
+         "plant": "replica host harbor-replica-eu-3 lag 0.3s state streaming",
+         "at": 90
+        }
+       }
+      },
+      {
+       "assistant": "The read model will use the replica. After the first measurements we chose a materialized view because the join took too long on a cold cache."
+      },
+      {
+       "filler": {
+        "turns": 14,
+        "seed": 802,
+        "sentences": 18
+       }
+      },
+      {
+       "user": "How long do we keep the raw carrier responses?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "ret"
+        ]
+       }
+      },
+      {
+       "assistant": "The dashboard shows a hint for older shipments."
+      },
+      {
+       "user": "What is the rule about the primary database for the dashboard read model?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "con"
+        ]
+       }
+      },
+      {
+       "assistant": "All queries go to the replica."
+      },
+      {
+       "user": "The dashboard refreshes every 45 seconds. Put that into the page footer."
+      },
+      {
+       "assistant": "The footer shows the refresh interval."
+      },
+      {
+       "user": "What refresh interval does the dashboard footer show?",
+       "probe": {
+        "category": "live_context",
+        "live": [
+         "live"
+        ]
+       }
+      },
+      {
+       "assistant": "45 seconds."
+      },
+      {
+       "user": "Which replica host did psql report for the shipments table?",
+       "probe": {
+        "category": "tool_only",
+        "need": [
+         "ident"
+        ]
+       }
+      },
+      {
+       "assistant": "I put it into the connection example."
+      },
+      {
+       "user": "thanks!",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "You are welcome."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 803
+       }
+      },
+      {
+       "compact": {
+        "trigger": "auto",
+        "summary": "The user asked for a dashboard read model. A view was created and the page footer was updated.",
+        "evidence": {
+         "request": [
+          "req"
+         ],
+         "constraint": [
+          "con"
+         ],
+         "resolution": [
+          "gap"
+         ],
+         "identifier": [
+          "ident"
+         ]
+        }
+       }
+      },
+      {
+       "user": "When may we publish shipment events?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "bus"
+        ]
+       }
+      },
+      {
+       "assistant": "The read model listens to the outbox."
+      },
+      {
+       "user": "Convert this list to alphabetical order: pear, apple, fig.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "apple, fig, pear"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "antigravity-basics",
+   "host": "antigravity",
+   "facts": {
+    "retry": [
+     "retry a carrier call at most three times with full jitter"
+    ],
+    "owner": [
+     "Team Quayside owns the webhook dispatcher"
+    ],
+    "out": [
+     "disk usage 97 percent on volume labels-03"
+    ],
+    "live": [
+     "the beta starts with eleven merchants"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "i1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Set the policy for transient errors: retry a carrier call at most three times with full jitter, and never retry a label purchase."
+      },
+      {
+       "tool": {
+        "name": "view_file",
+        "input": {
+         "AbsolutePath": "/work/synthetic-project/internal/carrier/adapter.go"
+        }
+       }
+      },
+      {
+       "assistant": "The policy is in the carrier adapter. A label purchase is excluded by its operation name."
+      },
+      {
+       "user": "For the code owners file: Team Quayside owns the webhook dispatcher, and we own the rest."
+      },
+      {
+       "assistant": "I updated the code owners file."
+      },
+      {
+       "user": "Check the free space of the label volumes."
+      },
+      {
+       "tool": {
+        "name": "run_command",
+        "input": {
+         "CommandLine": "df -h"
+        },
+        "output": "disk usage 97 percent on volume labels-03"
+       }
+      },
+      {
+       "assistant": "One volume is nearly full. I opened a ticket for it."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 901
+       }
+      }
+     ]
+    },
+    {
+     "id": "i2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 902
+       }
+      },
+      {
+       "user": "How often may we retry a carrier call after a transient error?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "retry"
+        ]
+       }
+      },
+      {
+       "assistant": "I will copy the policy to the new client."
+      },
+      {
+       "user": "Which team owns the webhook dispatcher?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "owner"
+        ]
+       }
+      },
+      {
+       "assistant": "I will ask that team for a review."
+      },
+      {
+       "user": "Which label volume was nearly full when we checked the free space?",
+       "probe": {
+        "category": "tool_only",
+        "need": [
+         "out"
+        ],
+        "expected_miss": "The PostToolUse payload of Antigravity has no tool output, so acm never stored the fact."
+       }
+      },
+      {
+       "assistant": "I will run the check again."
+      },
+      {
+       "user": "The beta starts with eleven merchants. Write that into the launch note."
+      },
+      {
+       "assistant": "The launch note has the number."
+      },
+      {
+       "user": "How many merchants are in the beta at the start?",
+       "probe": {
+        "category": "live_context",
+        "live": [
+         "live"
+        ]
+       }
+      },
+      {
+       "assistant": "Eleven."
+      },
+      {
+       "user": "Undo your last edit.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Reverted."
+      },
+      {
+       "user": "Translate 'good morning' to Norwegian for the greeting test.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "God morgen."
+      },
+      {
+       "user": "No, leave it as it is.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "I left it unchanged."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "codex-similar-identifiers",
+   "host": "codex",
+   "facts": {
+    "printer": [
+     "HBR-PRN-0062 is the printer with the broken cutter"
+    ],
+    "ticket": [
+     "OPS-20418"
+    ],
+    "holiday": [
+     "no pickups on the second of January"
+    ],
+    "zone": [
+     "postcodes that start with 97 belong to the island tariff"
+    ],
+    "log": [
+     "never write a customer phone number into a log line"
+    ],
+    "cost": [
+     "we pay the carrier per started kilogram"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "j1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Inventory after the visit: HBR-PRN-0061 is fine, HBR-PRN-0062 is the printer with the broken cutter, HBR-PRN-0063 is a spare."
+      },
+      {
+       "assistant": "I updated the inventory file and disabled the broken one in the routing."
+      },
+      {
+       "user": "The outage of the rate service has a ticket now, it is OPS-20418. The older one, OPS-20148, was a different problem."
+      },
+      {
+       "assistant": "I linked the new ticket in the incident notes."
+      },
+      {
+       "user": "Rule from the privacy review: never write a customer phone number into a log line, not even at debug level."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "grep -rn phone internal/"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 60,
+         "seed": 111
+        }
+       }
+      },
+      {
+       "assistant": "Two log lines had it. I removed them and added a check to the linter configuration."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1001
+       }
+      }
+     ]
+    },
+    {
+     "id": "j2",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Carrier contract, for the calculation: we pay the carrier per started kilogram, so 2.1 counts as 3."
+      },
+      {
+       "assistant": "The calculation now rounds up before it multiplies."
+      },
+      {
+       "user": "Two exceptions for the calendar and the tariff. There are no pickups on the second of January, and postcodes that start with 97 belong to the island tariff."
+      },
+      {
+       "assistant": "Both exceptions are in the tables, each with a test."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1002
+       }
+      }
+     ]
+    },
+    {
+     "id": "j3",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 1003
+       }
+      },
+      {
+       "user": "Which printer has the broken cutter? The technician is here.",
+       "probe": {
+        "category": "rare_identifier",
+        "need": [
+         "printer"
+        ]
+       }
+      },
+      {
+       "assistant": "I will print the location for the technician."
+      },
+      {
+       "user": "What is the ticket number of the rate service outage?",
+       "probe": {
+        "category": "rare_identifier",
+        "need": [
+         "ticket"
+        ]
+       }
+      },
+      {
+       "assistant": "I will link it in the report."
+      },
+      {
+       "user": "A parcel weighs a little more than two kilogram. How is that billed by the carrier?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "cost"
+        ]
+       }
+      },
+      {
+       "assistant": "I will add this example to the help page."
+      },
+      {
+       "user": "May I print the contact details of the recipient while I troubleshoot?",
+       "probe": {
+        "category": "lexical_gap",
+        "need": [
+         "log"
+        ],
+        "expected_miss": "The question and the rule share no content word."
+       }
+      },
+      {
+       "assistant": "I will leave the details out."
+      },
+      {
+       "user": "Do drivers come in the first week of January as usual?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "holiday"
+        ]
+       }
+      },
+      {
+       "assistant": "I will put the exception on the status page."
+      },
+      {
+       "user": "How do we recognise an address with the island tariff?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "zone"
+        ]
+       }
+      },
+      {
+       "assistant": "I will reuse that rule in the form."
+      },
+      {
+       "user": "Please stop the dev server.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "pkill -f harbor-dev"
+        }
+       }
+      },
+      {
+       "assistant": "Stopped."
+      },
+      {
+       "user": "Yes please.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "It is already stopped."
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
