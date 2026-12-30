@@ -27,7 +27,12 @@ func NewSQLite(d *DB, clock core.Clock) *SQLite {
 }
 
 const (
-	messageColumns      = "id, conversation_id, seq, role, content, token_count, tool_name, external_id, identity_hash, raw, created_at, origin, agent_id, turn_id, event_at"
+	// messageRowColumns are the columns of the messages table itself.
+	messageRowColumns = "id, conversation_id, seq, role, content, token_count, tool_name, external_id, identity_hash, raw, created_at"
+	// messageColumns is what scanMessage reads. A query selects them from messages m
+	// with joinMeta.
+	messageColumns = "m.id, m.conversation_id, m.seq, m.role, m.content, m.token_count, m.tool_name, m.external_id, m.identity_hash, m.raw, m.created_at, " +
+		metaOrigin + ", " + metaAgentID + ", " + metaTurnID + ", " + metaEventAt
 	conversationColumns = "id, agent, session_id, title, created_at, updated_at"
 )
 
@@ -159,7 +164,7 @@ func (s *SQLite) AppendMessage(ctx context.Context, in core.MessageInput) (core.
 // GetMessage loads a message by ID.
 func (s *SQLite) GetMessage(ctx context.Context, id string) (core.Message, error) {
 	msg, err := scanMessage(s.db.QueryRowContext(ctx,
-		"SELECT "+messageColumns+" FROM messages WHERE id = ?", id))
+		selectMessages+" WHERE m.id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Message{}, core.ErrNotFound
 	}
@@ -171,7 +176,7 @@ func (s *SQLite) GetMessage(ctx context.Context, id string) (core.Message, error
 
 // ListMessages returns messages with seq > afterSeq, ordered by seq.
 func (s *SQLite) ListMessages(ctx context.Context, conversationID string, afterSeq int64, limit int) ([]core.Message, error) {
-	q := "SELECT " + messageColumns + " FROM messages WHERE conversation_id = ? AND seq > ? ORDER BY seq ASC"
+	q := selectMessages + " WHERE m.conversation_id = ? AND m.seq > ? ORDER BY m.seq ASC"
 	args := []any{conversationID, afterSeq}
 	if limit > 0 {
 		q += " LIMIT ?"

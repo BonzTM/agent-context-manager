@@ -30,10 +30,6 @@ CREATE TABLE recall_injections (
     PRIMARY KEY (conversation_id, item_id, epoch)
 ) STRICT;
 
--- Prompts are few among thousands of tool rows, and the latest one can be old.
-CREATE INDEX idx_messages_prompts ON messages (conversation_id, seq) WHERE role = 'user';
-
 -- +goose Down
-DROP INDEX idx_messages_prompts;
 DROP TABLE recall_injections;
 DROP TABLE host_compactions;

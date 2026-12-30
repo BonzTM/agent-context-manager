@@ -182,7 +182,19 @@ VALUES ('m%d','%s',%d,'user','%s','h%d','2026-01-01T00:00:00Z')`, i, id, i+1, co
 	if err = db.MigrateUp(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	messages, err := NewSQLite(db, core.SystemClock{}).ListMessages(ctx, id, 0, 0)
+	sq := NewSQLite(db, core.SystemClock{})
+	unknown := core.OriginUnknown
+	assertOldOrigins(t, sq, id, unknown, unknown, unknown)
+	// The storage upgrade labels the reports, not the migration.
+	if _, err = sq.UpgradeStorageStep(ctx, StepLimits{Rows: 2, Bytes: 1 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	assertOldOrigins(t, sq, id, unknown, core.OriginAutomation, unknown)
+}
+
+func assertOldOrigins(t *testing.T, sq *SQLite, conversation string, want ...core.Origin) {
+	t.Helper()
+	messages, err := sq.ListMessages(t.Context(), conversation, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +205,7 @@ VALUES ('m%d','%s',%d,'user','%s','h%d','2026-01-01T00:00:00Z')`, i, id, i+1, co
 			t.Fatalf("old row time = %v, want the capture time", m.OccurredAt())
 		}
 	}
-	if want := []core.Origin{core.OriginUnknown, core.OriginAutomation, core.OriginUnknown}; !slices.Equal(origins, want) {
+	if !slices.Equal(origins, want) {
 		t.Fatalf("origins = %v, want %v", origins, want)
 	}
 }

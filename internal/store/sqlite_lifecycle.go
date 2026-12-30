@@ -112,7 +112,7 @@ func scanPruneCandidates(rows *sql.Rows) ([]core.PruneCandidate, error) {
 // ListConversationSummaries returns every summary ordered by deepest level,
 // then chronological coverage.
 func (s *SQLite) ListConversationSummaries(ctx context.Context, conversationID string) ([]core.Summary, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+summaryColumns+" FROM summaries WHERE conversation_id = ? ORDER BY depth DESC, earliest_seq ASC", conversationID)
+	rows, err := s.db.QueryContext(ctx, selectSummaries+" WHERE s.conversation_id = ? ORDER BY s.depth DESC, s.earliest_seq ASC", conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list conversation summaries: %w", err)
 	}

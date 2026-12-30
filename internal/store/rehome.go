@@ -216,12 +216,17 @@ func (r *rehomer) copyRows(ctx context.Context, tx *sql.Tx, id string) (int64, e
 		return 0, err
 	}
 	for _, table := range []string{
-		"message_aliases", "transcript_cursors", "summary_messages", "summary_parents", "conversation_pins", "summary_expansions", "large_files",
+		messageMeta, summaryMeta, "message_aliases", "transcript_cursors", "summary_messages", "summary_parents", "conversation_pins", "summary_expansions", "large_files",
 		"host_compactions", "recall_injections",
 	} {
 		if _, iErr := r.insertMissing(ctx, tx, table, id); iErr != nil {
 			return 0, iErr
 		}
+	}
+	// The source may not have classified its old rows yet, and the target never
+	// looks at them again.
+	if err = classifyReports(ctx, tx, rehomeTarget, "m.conversation_id = ?", id); err != nil {
+		return 0, err
 	}
 	switch {
 	case !merged:
@@ -251,6 +256,9 @@ FROM main.conversations AS s WHERE s.id = t.id AND t.id = ?`, id)
 }
 
 func (r *rehomer) copySummaries(ctx context.Context, tx *sql.Tx, id string) (int64, error) {
+	if err := fixTargetProvenance(ctx, tx, id); err != nil {
+		return 0, err
+	}
 	// The index row is written first, while the target still lacks the summary.
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO target.summaries_fts (content, summary_id, conversation_id, depth)

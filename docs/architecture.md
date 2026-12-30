@@ -260,14 +260,16 @@ same bounded feedback/retry path as processor errors.
 | Table | Purpose |
 |-------|---------|
 | `conversations` | One row per agent session (keyed by agent + session id) |
-| `messages` | Verbatim message store with origin, subagent, turn, and event time |
+| `messages` | Verbatim message store |
+| `message_meta` | Origin, subagent, turn, and event time, for messages that have any |
 | `message_aliases` | Second source ids of messages that a host reported twice |
 | `transcript_cursors` | How far each host transcript has been read |
 | `message_docs` | A stable integer ID for each message, and which index holds it |
 | `messages_fts_talk` | Full-text index over user, assistant and system messages |
 | `messages_fts_tool` | Full-text index over tool messages |
 | `messages_fts` | The former full-text index. It exists only until the storage upgrade |
-| `summaries` | Summary DAG nodes (leaf and condensed) with their provenance |
+| `summaries` | Summary DAG nodes (leaf and condensed) |
+| `summary_meta` | What produced each summary, its quality, and failed upgrades |
 | `summary_messages` | Lossless pointers: leaf → source messages |
 | `summary_parents` | DAG edges: condensed → child summaries |
 | `summaries_fts` | Full-text index over summary content |
@@ -276,6 +278,13 @@ same bounded feedback/retry path as processor errors.
 
 Schema is managed with embedded, ordered migrations applied automatically when the
 database is opened.
+
+The first command after an update runs them, and that is often a hook. A migration must
+therefore not read the history. SQLite checks every row of a STRICT table on `ALTER TABLE
+ADD COLUMN`, and a new index on `messages` reads every row. New facts about a message
+go into `message_meta`, where a missing row means origin `unknown` and no other metadata.
+The provenance of a summary is in `summary_meta`; without a row it is derived from the
+text. A test rejects migrations that would scan `messages` or `summaries`.
 
 ## Search storage
 
@@ -312,7 +321,7 @@ in one short transaction that also stores the progress:
 
 | Stage | Work | Searches read |
 |---|---|---|
-| index | add old messages to the new indexes | `messages_fts` |
+| index | add old messages to the new indexes, and label old background-task reports as `automation` | `messages_fts` |
 | switch | compare the counts, drop `messages_fts`, set its text and terms aside | the new indexes |
 | retire | delete the text and terms of the old index in parts | the new indexes |
 | payload | reduce the stored payloads | the new indexes |

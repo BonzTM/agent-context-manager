@@ -91,13 +91,13 @@ func (s *SQLite) searchIndex(ctx context.Context, index string, q core.SearchQue
 		query := "SELECT " + messageBodyColumns() + `, f.score
 FROM (SELECT rowid AS docid, rank AS score FROM ` + index + " WHERE " + index + ` MATCH ? ORDER BY rank LIMIT ?) f
 JOIN message_docs d ON d.docid = f.docid
-JOIN messages m ON m.id = d.message_id
+JOIN messages m ON m.id = d.message_id` + joinMeta + `
 ORDER BY f.score, f.docid`
 		return s.queryHits(ctx, query, expr, q.Limit)
 	}
 	query := "SELECT " + messageBodyColumns() + ", " + index + ".rank FROM " + index + `
 CROSS JOIN message_docs d ON d.docid = ` + index + `.rowid
-CROSS JOIN messages m ON m.id = d.message_id
+CROSS JOIN messages m ON m.id = d.message_id` + joinMeta + `
 WHERE ` + index + " MATCH ? AND m.conversation_id = ? ORDER BY " + index + ".rank LIMIT ?"
 	return s.queryHits(ctx, query, expr, q.ConversationID, q.Limit)
 }
@@ -105,7 +105,7 @@ WHERE ` + index + " MATCH ? AND m.conversation_id = ? ORDER BY " + index + ".ran
 // searchLegacy searches the index that existed before migration 10.
 func (s *SQLite) searchLegacy(ctx context.Context, q core.SearchQuery, expr string) ([]core.SearchHit, error) {
 	query := "SELECT " + messageBodyColumns() + `, messages_fts.rank FROM messages_fts
-CROSS JOIN messages m ON m.id = messages_fts.message_id WHERE messages_fts MATCH ?`
+CROSS JOIN messages m ON m.id = messages_fts.message_id` + joinMeta + ` WHERE messages_fts MATCH ?`
 	filter, args := searchFilter(q)
 	args = append([]any{expr}, args...)
 	return s.queryHits(ctx, query+filter+" ORDER BY messages_fts.rank LIMIT ?", append(args, q.Limit)...)
@@ -115,7 +115,7 @@ func (s *SQLite) searchSubstr(ctx context.Context, q core.SearchQuery) ([]core.S
 	if q.Text == "" {
 		return nil, nil
 	}
-	query := "SELECT " + messageBodyColumns() + ", 0.0 FROM messages m WHERE instr(lower(m.content), lower(?)) > 0"
+	query := "SELECT " + messageBodyColumns() + ", 0.0" + fromMessages + " WHERE instr(lower(m.content), lower(?)) > 0"
 	filter, args := searchFilter(q)
 	args = append([]any{q.Text}, args...)
 	hits, err := s.queryHits(ctx, query+filter+" ORDER BY m.conversation_id, m.seq LIMIT ?", append(args, q.Limit)...)

@@ -13,7 +13,7 @@ import (
 // messageBodyColumns selects a message without its raw host payload, which
 // compaction never reads and which can be as large as the content itself.
 func messageBodyColumns() string {
-	return strings.Replace(prefixedMessageColumns(), "m.raw", "'' AS raw", 1)
+	return strings.Replace(messageColumns, "m.raw", "'' AS raw", 1)
 }
 
 // WindowEntries returns the persisted active window followed by every message
@@ -93,7 +93,7 @@ func scanWindowEntries(rows *sql.Rows) ([]core.WindowEntry, error) {
 // MessagesByID loads messages in one query, ordered by seq and without their
 // raw payload. A missing ID is an error.
 func (s *SQLite) MessagesByID(ctx context.Context, ids []string) ([]core.Message, error) {
-	query := "SELECT " + messageBodyColumns() + ` FROM messages m
+	query := "SELECT " + messageBodyColumns() + fromMessages + `
 WHERE m.id IN (SELECT value FROM json_each(?)) ORDER BY m.seq`
 	messages, err := s.queryByIDs(ctx, query, ids)
 	if err != nil {
@@ -114,7 +114,7 @@ WITH RECURSIVE tree(id) AS (
     UNION
     SELECT sp.child_id FROM summary_parents sp JOIN tree t ON sp.parent_id = t.id
 )
-SELECT ` + messageBodyColumns() + ` FROM messages m
+SELECT ` + messageBodyColumns() + fromMessages + `
 WHERE m.id IN (SELECT sm.message_id FROM summary_messages sm JOIN tree t ON sm.summary_id = t.id)
 ORDER BY m.seq`
 	return s.queryByIDs(ctx, query, summaryIDs)
@@ -151,7 +151,7 @@ func (s *SQLite) SummariesByID(ctx context.Context, ids []string) ([]core.Summar
 	if err != nil {
 		return nil, fmt.Errorf("store: encode ids: %w", err)
 	}
-	const query = "SELECT " + summaryColumns + " FROM summaries WHERE id IN (SELECT value FROM json_each(?)) ORDER BY earliest_seq"
+	const query = selectSummaries + " WHERE s.id IN (SELECT value FROM json_each(?)) ORDER BY s.earliest_seq"
 	rows, err := s.db.QueryContext(ctx, query, string(encoded))
 	if err != nil {
 		return nil, fmt.Errorf("store: load summaries: %w", err)

@@ -20,7 +20,7 @@ func upgradeFloor(target core.SummaryQuality) core.SummaryQuality {
 	return core.QualityPreview
 }
 
-const upgradeFilter = "(? = '' OR conversation_id = ?) AND quality >= ? AND quality < ?"
+const upgradeFilter = "(? = '' OR s.conversation_id = ?) AND " + metaQuality + " >= ? AND " + metaQuality + " < ?"
 
 func upgradeArgs(conversationID string, target core.SummaryQuality) []any {
 	return []any{conversationID, conversationID, int(upgradeFloor(target)), int(target)}
@@ -32,8 +32,8 @@ func (s *SQLite) ListUpgradeCandidates(ctx context.Context, conversationID strin
 	if limit <= 0 || limit > maxUpgradeBatch {
 		return nil, fmt.Errorf("store: upgrade limit must be between 1 and %d", maxUpgradeBatch)
 	}
-	const query = "SELECT " + summaryColumns + " FROM summaries WHERE " + upgradeFilter +
-		" ORDER BY upgrade_attempts, created_at DESC, id LIMIT ?"
+	const query = selectSummaries + " WHERE " + upgradeFilter +
+		" ORDER BY " + metaAttempts + ", s.created_at DESC, s.id LIMIT ?"
 	rows, err := s.db.QueryContext(ctx, query, append(upgradeArgs(conversationID, target), limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("store: list upgrade candidates: %w", err)
@@ -44,7 +44,7 @@ func (s *SQLite) ListUpgradeCandidates(ctx context.Context, conversationID strin
 // CountUpgradeCandidates reports how many nodes target may still replace.
 func (s *SQLite) CountUpgradeCandidates(ctx context.Context, conversationID string, target core.SummaryQuality) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM summaries WHERE "+upgradeFilter,
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromSummaries+" WHERE "+upgradeFilter,
 		upgradeArgs(conversationID, target)...).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("store: count upgrade candidates: %w", err)
@@ -55,7 +55,9 @@ func (s *SQLite) CountUpgradeCandidates(ctx context.Context, conversationID stri
 // RecordUpgradeAttempt moves a node that could not be upgraded behind the nodes
 // that have been tried less often. It changes nothing a reader sees.
 func (s *SQLite) RecordUpgradeAttempt(ctx context.Context, summaryID string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE summaries SET upgrade_attempts = upgrade_attempts + 1 WHERE id = ?", summaryID)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO summary_meta (summary_id, summarizer, model, quality, upgrade_attempts)
+SELECT s.id, `+metaSummarizer+", "+metaModel+", "+metaQuality+", 1"+fromSummaries+` WHERE s.id = ?
+ON CONFLICT (summary_id) DO UPDATE SET upgrade_attempts = upgrade_attempts + 1`, summaryID)
 	if err != nil {
 		return fmt.Errorf("store: record upgrade attempt: %w", err)
 	}
@@ -73,10 +75,9 @@ func (s *SQLite) UpgradeSummary(ctx context.Context, in core.SummaryUpgrade) (re
 	defer rollbackOnErr(tx, &err)
 
 	result, err := tx.ExecContext(ctx, `
-UPDATE summaries SET content = ?, token_count = ?, summarizer = ?, model = ?, quality = ?
-WHERE id = ? AND quality >= ? AND quality < ?`,
-		in.Content, in.TokenCount, in.Summarizer, in.Model, int(in.Quality),
-		in.ID, int(upgradeFloor(in.Quality)), int(in.Quality))
+UPDATE summaries SET content = ?, token_count = ? WHERE id = (
+    SELECT s.id`+fromSummaries+" WHERE s.id = ? AND "+metaQuality+" >= ? AND "+metaQuality+" < ?)",
+		in.Content, in.TokenCount, in.ID, int(upgradeFloor(in.Quality)), int(in.Quality))
 	if err != nil {
 		return false, fmt.Errorf("store: upgrade summary: %w", err)
 	}
@@ -86,6 +87,9 @@ WHERE id = ? AND quality >= ? AND quality < ?`,
 	}
 	if count == 0 {
 		return false, nil
+	}
+	if err = saveProvenance(ctx, tx, in.ID, core.SummaryProvenance{Summarizer: in.Summarizer, Model: in.Model, Quality: in.Quality}); err != nil {
+		return false, err
 	}
 	if err = reindexSummary(ctx, tx, in.ID, in.Content); err != nil {
 		return false, err

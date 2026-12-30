@@ -174,8 +174,8 @@ func pendingRecovery(ctx context.Context, db rowReader, conversationID string, c
 
 func workedSince(ctx context.Context, db rowReader, conversationID string, since time.Time) (bool, error) {
 	var created string
-	err := db.QueryRowContext(ctx, `SELECT created_at FROM messages
-WHERE conversation_id = ? AND role IN ('user', 'tool') AND agent_id = '' ORDER BY seq DESC LIMIT 1`, conversationID).Scan(&created)
+	err := db.QueryRowContext(ctx, "SELECT m.created_at"+fromMessages+`
+WHERE m.conversation_id = ? AND m.role IN ('user', 'tool') AND `+metaAgentID+` = '' ORDER BY m.seq DESC LIMIT 1`, conversationID).Scan(&created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

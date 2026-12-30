@@ -18,6 +18,8 @@ type orderRow struct {
 	at  time.Time
 }
 
+const selectOrder = "SELECT m.id, m.seq, m.created_at, " + metaEventAt + fromMessages
+
 func scanOrderRow(sc rowScanner) (orderRow, error) {
 	var row orderRow
 	var createdAt, eventAt string
@@ -35,7 +37,7 @@ func scanOrderRow(sc rowScanner) (orderRow, error) {
 // lastRow returns the conversation's newest row, or a zero row when it is empty.
 func lastRow(ctx context.Context, tx *sql.Tx, conversationID string) (orderRow, error) {
 	row, err := scanOrderRow(tx.QueryRowContext(ctx,
-		"SELECT id, seq, created_at, event_at FROM messages WHERE conversation_id = ? ORDER BY seq DESC LIMIT 1", conversationID))
+		selectOrder+" WHERE m.conversation_id = ? ORDER BY m.seq DESC LIMIT 1", conversationID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return orderRow{}, nil
 	}
@@ -89,8 +91,7 @@ func movableRows(ctx context.Context, tx *sql.Tx, conversationID string, lastSeq
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, seq, created_at, event_at FROM messages
-WHERE conversation_id = ? AND seq > ? AND seq <= ? ORDER BY seq DESC`, conversationID, floor, lastSeq)
+	rows, err := tx.QueryContext(ctx, selectOrder+" WHERE m.conversation_id = ? AND m.seq > ? AND m.seq <= ? ORDER BY m.seq DESC", conversationID, floor, lastSeq)
 	if err != nil {
 		return nil, fmt.Errorf("store: list movable messages: %w", err)
 	}

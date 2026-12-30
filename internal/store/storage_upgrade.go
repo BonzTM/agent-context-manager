@@ -124,7 +124,7 @@ type storedRow struct {
 	bytes   int64
 }
 
-// indexStep indexes the next old messages, or switches the layout when none is
+// indexStep indexes and classifies the next old messages, or switches the layout when none is
 // left. Rows are read in storage order, which is the fastest order on a cold disk.
 // VACUUM can renumber rows, and then the count shows the gap and the scan repeats.
 func indexStep(ctx context.Context, tx *sql.Tx, limits StepLimits) (StorageStep, error) {
@@ -135,6 +135,13 @@ func indexStep(ctx context.Context, tx *sql.Tx, limits StepLimits) (StorageStep,
 	}
 	rows, atEnd, err := unindexedRows(ctx, tx, cursor, limits)
 	if err != nil {
+		return step, err
+	}
+	last := cursor
+	if len(rows) > 0 {
+		last = rows[len(rows)-1].rowID
+	}
+	if err = classifyReports(ctx, tx, "main", "m.rowid > ? AND m.rowid <= ?", cursor, last); err != nil {
 		return step, err
 	}
 	// Triggers index new captures, so rows that arrived since the last step must not
@@ -152,7 +159,7 @@ func indexStep(ctx context.Context, tx *sql.Tx, limits StepLimits) (StorageStep,
 		}
 		step.Rows++
 	}
-	return step, setMetaInt(ctx, tx, "main", indexCursorKey, rows[len(rows)-1].rowID)
+	return step, setMetaInt(ctx, tx, "main", indexCursorKey, last)
 }
 
 // unindexedRows returns the next rows up to the limits. atEnd reports that no row

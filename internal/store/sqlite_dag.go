@@ -5,12 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
-const summaryColumns = "id, conversation_id, kind, depth, content, token_count, source_count, descendant_message_count, earliest_seq, latest_seq, created_at, summarizer, model, quality"
+const (
+	// summaryRowColumns are the columns of the summaries table itself.
+	summaryRowColumns = "id, conversation_id, kind, depth, content, token_count, source_count, descendant_message_count, earliest_seq, latest_seq, created_at"
+	// summaryColumns is what scanSummary reads. A query selects them from summaries s
+	// with joinSummaryMeta.
+	summaryColumns = "s.id, s.conversation_id, s.kind, s.depth, s.content, s.token_count, s.source_count, s.descendant_message_count, s.earliest_seq, s.latest_seq, s.created_at, " +
+		metaSummarizer + ", " + metaModel + ", " + metaQuality
+)
 
 // rollbackOnErr is the canonical deferred-rollback helper. A rollback after a
 // successful Commit returns ErrTxDone and is expected; any other rollback
@@ -34,7 +40,7 @@ func (s *SQLite) CreateLeafSummary(ctx context.Context, in core.LeafSummaryInput
 	}
 	defer rollbackOnErr(tx, &err)
 
-	existing, gErr := scanSummary(tx.QueryRowContext(ctx, "SELECT "+summaryColumns+" FROM summaries WHERE id = ?", id))
+	existing, gErr := scanSummary(tx.QueryRowContext(ctx, selectSummaries+" WHERE s.id = ?", id))
 	switch {
 	case gErr == nil:
 		if cErr := tx.Commit(); cErr != nil {
@@ -90,7 +96,7 @@ func (s *SQLite) CreateCondensedSummary(ctx context.Context, in core.CondensedSu
 	}
 	defer rollbackOnErr(tx, &err)
 
-	existing, gErr := scanSummary(tx.QueryRowContext(ctx, "SELECT "+summaryColumns+" FROM summaries WHERE id = ?", id))
+	existing, gErr := scanSummary(tx.QueryRowContext(ctx, selectSummaries+" WHERE s.id = ?", id))
 	switch {
 	case gErr == nil:
 		if cErr := tx.Commit(); cErr != nil {
@@ -137,11 +143,13 @@ func (s *SQLite) CreateCondensedSummary(ctx context.Context, in core.CondensedSu
 
 func insertSummary(ctx context.Context, tx *sql.Tx, sum core.Summary) error {
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO summaries ("+summaryColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO summaries ("+summaryRowColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		sum.ID, sum.ConversationID, string(sum.Kind), sum.Depth, sum.Content, sum.TokenCount,
-		sum.SourceCount, sum.DescendantMessageCount, sum.EarliestSeq, sum.LatestSeq, fmtTime(sum.CreatedAt),
-		sum.Summarizer, sum.Model, int(sum.Quality)); err != nil {
+		sum.SourceCount, sum.DescendantMessageCount, sum.EarliestSeq, sum.LatestSeq, fmtTime(sum.CreatedAt)); err != nil {
 		return fmt.Errorf("store: insert summary: %w", err)
+	}
+	if err := saveProvenance(ctx, tx, sum.ID, sum.SummaryProvenance); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO summaries_fts (content, summary_id, conversation_id, depth) VALUES (?, ?, ?, ?)",
@@ -188,9 +196,9 @@ func (s *SQLite) SearchSummaries(ctx context.Context, q core.SearchQuery) ([]cor
 		if q.Text == "" {
 			return nil, nil
 		}
-		query = "SELECT " + prefixedSummaryColumns("s") + `, '' AS snip, 0.0 AS score,
+		query = "SELECT " + summaryColumns + `, '' AS snip, 0.0 AS score,
        EXISTS (SELECT 1 FROM context_items ci WHERE ci.item_type = 'summary' AND ci.ref_id = s.id) AS active
-FROM summaries s
+` + fromSummaries + `
 WHERE instr(lower(s.content), lower(?)) > 0`
 		args = append(args, q.Text)
 		if q.ConversationID != "" {
@@ -203,12 +211,12 @@ WHERE instr(lower(s.content), lower(?)) > 0`
 		if expr == "" {
 			return nil, nil
 		}
-		query = "SELECT " + prefixedSummaryColumns("s") + `,
+		query = "SELECT " + summaryColumns + `,
        snippet(summaries_fts, 0, '[', ']', '…', 12) AS snip,
        rank AS score,
        EXISTS (SELECT 1 FROM context_items ci WHERE ci.item_type = 'summary' AND ci.ref_id = s.id) AS active
 FROM summaries_fts
-JOIN summaries s ON s.id = summaries_fts.summary_id
+JOIN summaries s ON s.id = summaries_fts.summary_id` + joinSummaryMeta + `
 WHERE summaries_fts MATCH ?`
 		args = append(args, expr)
 		if q.ConversationID != "" {
@@ -260,7 +268,7 @@ WHERE summaries_fts MATCH ?`
 
 // GetSummary loads a summary by ID.
 func (s *SQLite) GetSummary(ctx context.Context, id string) (core.Summary, error) {
-	sum, err := scanSummary(s.db.QueryRowContext(ctx, "SELECT "+summaryColumns+" FROM summaries WHERE id = ?", id))
+	sum, err := scanSummary(s.db.QueryRowContext(ctx, selectSummaries+" WHERE s.id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Summary{}, core.ErrNotFound
 	}
@@ -273,8 +281,7 @@ func (s *SQLite) GetSummary(ctx context.Context, id string) (core.Summary, error
 // SummaryMessages returns the source messages of a leaf summary, ordered by seq.
 func (s *SQLite) SummaryMessages(ctx context.Context, summaryID string) ([]core.Message, error) {
 	rows, err := s.db.QueryContext(ctx,
-		//nolint:gosec // G202: concatenates only the fixed column list through the alias helper; every value is parameterized.
-		"SELECT "+prefixedMessageColumns()+" FROM summary_messages sm JOIN messages m ON m.id = sm.message_id WHERE sm.summary_id = ? ORDER BY m.seq ASC",
+		"SELECT "+messageColumns+" FROM summary_messages sm JOIN messages m ON m.id = sm.message_id"+joinMeta+" WHERE sm.summary_id = ? ORDER BY m.seq ASC",
 		summaryID)
 	if err != nil {
 		return nil, fmt.Errorf("store: summary messages: %w", err)
@@ -299,8 +306,7 @@ func (s *SQLite) SummaryMessages(ctx context.Context, summaryID string) ([]core.
 // their earliest covered position.
 func (s *SQLite) SummaryChildren(ctx context.Context, summaryID string) ([]core.Summary, error) {
 	rows, err := s.db.QueryContext(ctx,
-		//nolint:gosec // G202: concatenates only the fixed column list through the alias helper; every value is parameterized.
-		"SELECT "+prefixedSummaryColumns("s")+" FROM summary_parents sp JOIN summaries s ON s.id = sp.child_id WHERE sp.parent_id = ? ORDER BY s.earliest_seq ASC",
+		"SELECT "+summaryColumns+" FROM summary_parents sp JOIN summaries s ON s.id = sp.child_id"+joinSummaryMeta+" WHERE sp.parent_id = ? ORDER BY s.earliest_seq ASC",
 		summaryID)
 	if err != nil {
 		return nil, fmt.Errorf("store: summary children: %w", err)
@@ -441,22 +447,4 @@ func scanSummary(sc rowScanner) (core.Summary, error) {
 	}
 	sum.CreatedAt = t
 	return sum, nil
-}
-
-// prefixedMessageColumns / prefixedSummaryColumns render the column lists with a
-// table alias so they can be selected from a JOIN.
-func prefixedMessageColumns() string {
-	return aliasColumns("m", messageColumns)
-}
-
-func prefixedSummaryColumns(alias string) string {
-	return aliasColumns(alias, summaryColumns)
-}
-
-func aliasColumns(alias, columns string) string {
-	parts := strings.Split(columns, ", ")
-	for i, p := range parts {
-		parts[i] = alias + "." + p
-	}
-	return strings.Join(parts, ", ")
 }

@@ -60,9 +60,9 @@ func TestApplyScrubBatchRejectsChangedRowAndRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewritten := []string{"clean", "", "", "", "", ""}
+	rewritten := []string{"clean", "", "", ""}
 	stale := batch[1]
-	stale.Values = []string{"other", "", "", "", "", ""}
+	stale.Values = []string{"other", "", "", ""}
 	cursor := ScrubCursor{Fingerprint: "f", Table: target.Table, RowID: batch[2].RowID, Key: batch[2].Key}
 	err = sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[0], rewritten}, {stale, rewritten}}, cursor)
 	if !errors.Is(err, ErrScrubConflict) {

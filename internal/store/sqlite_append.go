@@ -129,11 +129,13 @@ func newMessage(in core.MessageInput, seq int64, now time.Time) core.Message {
 // the row too.
 func insertMessage(ctx context.Context, tx *sql.Tx, m core.Message) error {
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO messages ("+messageRowColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ConversationID, m.Seq, string(m.Role), m.Content, m.TokenCount,
-		m.ToolName, m.ExternalID, m.IdentityHash, m.Raw, fmtTime(m.CreatedAt),
-		string(m.Origin), m.AgentID, m.TurnID, fmtOptionalTime(m.EventAt)); err != nil {
+		m.ToolName, m.ExternalID, m.IdentityHash, m.Raw, fmtTime(m.CreatedAt)); err != nil {
 		return fmt.Errorf("store: insert message: %w", err)
+	}
+	if err := saveMeta(ctx, tx, &m); err != nil {
+		return err
 	}
 	layout, err := searchLayout(ctx, tx, "main")
 	if err != nil || layout == LayoutReady {
@@ -203,8 +205,8 @@ func findSlot(ctx context.Context, tx *sql.Tx, in core.MessageInput) (*core.Mess
 // byIdentity finds a message by its own identity hash or by an alias.
 func byIdentity(ctx context.Context, tx *sql.Tx, conversationID, hash string) (*core.Message, error) {
 	queries := []string{
-		selectMessages + " WHERE conversation_id = ? AND identity_hash = ?",
-		"SELECT " + prefixedMessageColumns() + ` FROM message_aliases a JOIN messages m ON m.id = a.message_id
+		selectMessages + " WHERE m.conversation_id = ? AND m.identity_hash = ?",
+		"SELECT " + messageColumns + " FROM message_aliases a JOIN messages m ON m.id = a.message_id" + joinMeta + `
 WHERE a.conversation_id = ? AND a.identity_hash = ?`,
 	}
 	for _, query := range queries {
@@ -243,9 +245,9 @@ func claimFinal(ctx context.Context, tx *sql.Tx, in core.MessageInput, hash stri
 // for the same turn. A final answer without a usable turn ID matches the text
 // stored since the last prompt.
 func findTwin(ctx context.Context, tx *sql.Tx, in core.MessageInput, hash string) (*core.Message, error) {
-	const byTurn = selectMessages + " WHERE conversation_id = ? AND turn_id = ? AND turn_id <> '' AND role = ? AND agent_id = ? ORDER BY seq DESC LIMIT ?"
-	const sincePrompt = selectMessages + ` WHERE conversation_id = ? AND seq > COALESCE((SELECT seq FROM messages
-WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1), 0) AND role = ? AND agent_id = ? ORDER BY seq DESC LIMIT ?`
+	const byTurn = selectMessages + " WHERE " + inTurn + " AND m.role = ? AND " + metaAgentID + " = ? ORDER BY m.seq DESC LIMIT ?"
+	const sincePrompt = selectMessages + ` WHERE m.conversation_id = ? AND m.seq > COALESCE((SELECT seq FROM messages
+WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1), 0) AND m.role = ? AND ` + metaAgentID + ` = ? ORDER BY m.seq DESC LIMIT ?`
 	rows, err := queryMessages(ctx, tx, byTurn, in.ConversationID, in.TurnID, string(in.Role), in.AgentID, maxTwinCandidates)
 	if err != nil {
 		return nil, err
@@ -270,7 +272,11 @@ WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1), 0) AND r
 }
 
 // selectMessages starts a query whose rows scanMessage reads.
-const selectMessages = "SELECT " + messageColumns + " FROM messages"
+const selectMessages = "SELECT " + messageColumns + fromMessages
+
+// inTurn selects the messages of one conversation and turn. It compares columns of
+// message_meta, so the search starts at the turn index.
+const inTurn = "mm.conversation_id = ? AND mm.turn_id = ? AND mm.turn_id <> ''"
 
 func queryMessages(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]core.Message, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
@@ -327,11 +333,7 @@ func enrichStored(ctx context.Context, tx *sql.Tx, m *core.Message, in core.Mess
 	if !changed {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE messages SET origin = ?, event_at = ?, turn_id = ?, agent_id = ? WHERE id = ?",
-		string(m.Origin), fmtOptionalTime(m.EventAt), m.TurnID, m.AgentID, m.ID); err != nil {
-		return fmt.Errorf("store: enrich message: %w", err)
-	}
-	return nil
+	return saveMeta(ctx, tx, m)
 }
 
 // applyOriginHint labels the prompts of a turn that have no known origin. When
@@ -342,7 +344,7 @@ func applyOriginHint(ctx context.Context, tx *sql.Tx, conversationID string, hin
 		return nil
 	}
 	prompts, err := queryMessages(ctx, tx,
-		selectMessages+" WHERE conversation_id = ? AND turn_id = ? AND turn_id <> '' AND role = 'user' ORDER BY seq", conversationID, hint.TurnID)
+		selectMessages+" WHERE "+inTurn+" AND m.role = 'user' ORDER BY m.seq", conversationID, hint.TurnID)
 	if err != nil {
 		return err
 	}

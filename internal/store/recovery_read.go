@@ -28,7 +28,7 @@ func (s *SQLite) RecoveryCandidates(ctx context.Context, conversationID string, 
 	var err error
 	for _, origin := range []core.Origin{core.OriginHuman, core.OriginUnknown} {
 		out.PromptsUnknown = origin == core.OriginUnknown
-		out.Prompts, err = s.recoveryItems(ctx, "role = 'user' AND origin = ?", recoveryPrompts, conversationID, maxSeq, string(origin))
+		out.Prompts, err = s.recoveryItems(ctx, "m.role = 'user' AND "+metaOrigin+" = ?", recoveryPrompts, conversationID, maxSeq, string(origin))
 		if err != nil {
 			return out, err
 		}
@@ -36,7 +36,7 @@ func (s *SQLite) RecoveryCandidates(ctx context.Context, conversationID string, 
 			break
 		}
 	}
-	if out.Statements, err = s.recoveryItems(ctx, "role = ?", recoveryStatements, conversationID, maxSeq, string(core.RoleAssistant)); err != nil {
+	if out.Statements, err = s.recoveryItems(ctx, "m.role = ?", recoveryStatements, conversationID, maxSeq, string(core.RoleAssistant)); err != nil {
 		return out, err
 	}
 	if out.Tools, err = s.recoveryTools(ctx, conversationID, maxSeq); err != nil {
@@ -49,8 +49,8 @@ WHERE conversation_id = ? AND item_type = ? ORDER BY ordinal DESC LIMIT ?`, conv
 
 func (s *SQLite) recoveryItems(ctx context.Context, filter string, limit int, conversationID string, maxSeq int64, value string) ([]core.RecoveryItem, error) {
 	//nolint:gosec // G202: filter is one of the literals in RecoveryCandidates.
-	rows, err := s.db.QueryContext(ctx, "SELECT id, external_id, seq, "+recoveryText+` FROM messages
-WHERE conversation_id = ?1 AND (?2 = 0 OR seq <= ?2) AND agent_id = '' AND `+filter+" ORDER BY seq DESC LIMIT ?", conversationID, maxSeq, value, limit)
+	rows, err := s.db.QueryContext(ctx, "SELECT m.id, m.external_id, m.seq, "+recoveryText+fromMessages+`
+WHERE m.conversation_id = ?1 AND (?2 = 0 OR m.seq <= ?2) AND `+metaAgentID+` = '' AND `+filter+" ORDER BY m.seq DESC LIMIT ?", conversationID, maxSeq, value, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: list recovery messages: %w", err)
 	}
@@ -73,11 +73,11 @@ WHERE conversation_id = ?1 AND (?2 = 0 OR seq <= ?2) AND agent_id = '' AND `+fil
 // capture path stores.
 func (s *SQLite) recoveryTools(ctx context.Context, conversationID string, maxSeq int64) ([]core.RecoveryTool, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, external_id, seq, tool_name,
+SELECT m.id, m.external_id, m.seq, m.tool_name,
        substr(content, instr(content, char(10) || 'input: ') + 8, 8000),
        CASE instr(content, char(10) || 'output: ') WHEN 0 THEN '' ELSE substr(content, instr(content, char(10) || 'output: ') + 9, 400) END
-FROM messages WHERE conversation_id = ?1 AND (?2 = 0 OR seq <= ?2) AND role = 'tool' AND agent_id = ''
-ORDER BY seq DESC LIMIT ?3`, conversationID, maxSeq, recoveryTools)
+`+fromMessages+` WHERE m.conversation_id = ?1 AND (?2 = 0 OR m.seq <= ?2) AND m.role = 'tool' AND `+metaAgentID+` = ''
+ORDER BY m.seq DESC LIMIT ?3`, conversationID, maxSeq, recoveryTools)
 	if err != nil {
 		return nil, fmt.Errorf("store: list recovery tools: %w", err)
 	}

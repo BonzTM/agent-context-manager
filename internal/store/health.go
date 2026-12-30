@@ -15,6 +15,7 @@ type Health struct {
 	MessageFTSRows int64 // rows of the index that searches read
 	MessageDocs    int64 // messages that the new indexes should hold
 	DocRows        int64 // messages that the new indexes do hold
+	MetaOrphans    int64 // metadata rows without a message or summary
 	SummaryRows    int64
 	SummaryFTSRows int64
 }
@@ -24,6 +25,7 @@ func (h Health) OK() bool {
 	return h.Integrity == "ok" &&
 		h.MessageRows == h.MessageFTSRows &&
 		h.MessageDocs == h.DocRows &&
+		h.MetaOrphans == 0 &&
 		h.SummaryRows == h.SummaryFTSRows
 }
 
@@ -51,8 +53,10 @@ func countRows(ctx context.Context, q querier, h *Health) error {
 	}
 	if err := q.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM messages), "+searched+`,
     (SELECT COUNT(*) FROM message_docs), `+newIndexRows+`,
+    (SELECT COUNT(*) FROM message_meta mm WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = mm.message_id))
+        + (SELECT COUNT(*) FROM summary_meta sx WHERE NOT EXISTS (SELECT 1 FROM summaries s WHERE s.id = sx.summary_id)),
     (SELECT COUNT(*) FROM summaries), (SELECT COUNT(*) FROM summaries_fts_docsize)`).Scan(
-		&h.MessageRows, &h.MessageFTSRows, &h.MessageDocs, &h.DocRows, &h.SummaryRows, &h.SummaryFTSRows); err != nil {
+		&h.MessageRows, &h.MessageFTSRows, &h.MessageDocs, &h.DocRows, &h.MetaOrphans, &h.SummaryRows, &h.SummaryFTSRows); err != nil {
 		return fmt.Errorf("store: count indexed rows: %w", err)
 	}
 	return nil

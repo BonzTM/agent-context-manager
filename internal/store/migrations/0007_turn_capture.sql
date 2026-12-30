@@ -1,19 +1,24 @@
 -- +goose Up
 
--- origin separates typed prompts from scheduled tasks, background-agent reports,
--- and cross-session messages, which hosts deliver as user messages. agent_id is
--- the host subagent that produced the row. turn_id and event_at are the host's
--- own turn id and event time; both are '' when the host gives none.
-ALTER TABLE messages ADD COLUMN origin TEXT NOT NULL DEFAULT 'unknown';
-ALTER TABLE messages ADD COLUMN agent_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE messages ADD COLUMN turn_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE messages ADD COLUMN event_at TEXT NOT NULL DEFAULT '';
-CREATE INDEX idx_messages_turn ON messages (conversation_id, turn_id) WHERE turn_id <> '';
-
--- Claude Code background-task reports carry a host-written wrapper tag, so rows
--- stored before this migration can be classified without guessing.
-UPDATE messages SET origin = 'automation'
-WHERE role = 'user' AND content LIKE '<task-notification>%';
+-- message_meta: what a host says about a message besides its text. origin
+-- separates typed prompts from scheduled tasks, background-agent reports, and
+-- cross-session messages, which hosts deliver as user messages. agent_id is the
+-- host subagent that produced the row. turn_id and event_at are the host's own
+-- turn id and event time; both are '' when the host gives none.
+--
+-- A message without a row here has origin 'unknown' and no other metadata. That is
+-- true for all history of earlier releases. These are not columns of messages,
+-- because ALTER TABLE ADD COLUMN checks every row of a STRICT table, and this
+-- migration runs in a hook that must not wait for gigabytes of history.
+CREATE TABLE message_meta (
+    message_id      TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    origin          TEXT NOT NULL DEFAULT 'unknown',
+    agent_id        TEXT NOT NULL DEFAULT '',
+    turn_id         TEXT NOT NULL DEFAULT '',
+    event_at        TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX idx_message_meta_turn ON message_meta (conversation_id, turn_id) WHERE turn_id <> '';
 
 -- message_aliases: further source identities of a stored message. A host can
 -- report one message twice (hook payload and transcript) under different ids.
@@ -39,8 +44,4 @@ CREATE TABLE transcript_cursors (
 -- +goose Down
 DROP TABLE transcript_cursors;
 DROP TABLE message_aliases;
-DROP INDEX idx_messages_turn;
-ALTER TABLE messages DROP COLUMN event_at;
-ALTER TABLE messages DROP COLUMN turn_id;
-ALTER TABLE messages DROP COLUMN agent_id;
-ALTER TABLE messages DROP COLUMN origin;
+DROP TABLE message_meta;

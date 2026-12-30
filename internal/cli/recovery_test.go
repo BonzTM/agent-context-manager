@@ -461,7 +461,7 @@ func TestSubagentConclusionIsStoredOnce(t *testing.T) {
 	// Claude Code runs the event for its own helper agents too, without a type.
 	h.run("SubagentStop", map[string]any{"agent_id": "x", "agent_type": "", "last_assistant_message": "suggestion"})
 	h.run("Stop", map[string]any{"prompt_id": "p1", "last_assistant_message": "All done."})
-	if got := h.query("SELECT group_concat(agent_id || ':' || content) FROM messages WHERE role = 'assistant' AND (agent_id <> '' OR content = 'All done.')"); got != "sub1:The parser has three callers.,:All done." {
+	if got := h.query("SELECT group_concat(COALESCE(agent_id, '') || ':' || content) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE role = 'assistant' AND (COALESCE(agent_id, '') <> '' OR content = 'All done.')"); got != "sub1:The parser has three callers.,:All done." {
 		t.Fatalf("stored answers = %q", got)
 	}
 }
@@ -472,7 +472,7 @@ func TestCodexSubagentStopReadsOnlyTheSubagentRollout(t *testing.T) {
 	h.write(fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","id":"a9","role":"assistant","content":[{"type":"output_text","text":"main text"}]}}`, h.stamp()))
 	h.run("SubagentStop", map[string]any{"turn_id": "s9", "agent_id": "sub1", "agent_type": "worker", "agent_transcript_path": nil, "last_assistant_message": "found it"})
 	h.run("Stop", map[string]any{"turn_id": "p2"})
-	if got := h.query("SELECT group_concat(agent_id || ':' || content) FROM messages WHERE content IN ('main text', 'found it')"); got != "sub1:found it,:main text" && got != ":main text,sub1:found it" {
+	if got := h.query("SELECT group_concat(COALESCE(agent_id, '') || ':' || content) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE content IN ('main text', 'found it')"); got != "sub1:found it,:main text" && got != ":main text,sub1:found it" {
 		t.Fatalf("rows = %q", got)
 	}
 }

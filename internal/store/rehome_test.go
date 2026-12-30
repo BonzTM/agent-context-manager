@@ -58,7 +58,7 @@ func (f *rehomeFixture) add(t *testing.T, conversation, external string, minute 
 	f.now = rehomeStart.Add(time.Duration(minute) * time.Minute)
 	message, _, err := f.AppendMessage(t.Context(), core.MessageInput{
 		ConversationID: conversation, Role: core.RoleUser, Content: "text " + external,
-		ExternalID: external, Raw: fmt.Sprintf(`{"id":%q}`, external), TokenCount: 2,
+		ExternalID: external, Raw: fmt.Sprintf(`{"id":%q}`, external), TokenCount: 2, TurnID: external,
 	})
 	if err != nil {
 		t.Fatal(err)

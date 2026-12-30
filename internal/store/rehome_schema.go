@@ -31,6 +31,8 @@ var rehomeTables = map[string]rehomeTable{
 	"summary_expansions": {where: "summary_id" + ownedBySummary, keys: []string{"summary_id"}},
 	"large_files":        {where: "conversation_id = ?", keys: []string{"id"}, exempt: []string{"storage_uri"}},
 	"context_items":      {where: "conversation_id = ?", keys: []string{"conversation_id", "ordinal"}},
+	summaryMeta:          {where: "summary_id" + ownedBySummary, keys: []string{"summary_id"}, exempt: []string{"summarizer", "model", "quality", "upgrade_attempts"}},
+	messageMeta:          {where: "conversation_id = ?", keys: []string{"message_id"}, exempt: []string{"origin", "agent_id", "turn_id", "event_at"}},
 	"message_aliases":    {where: "conversation_id = ?", keys: []string{"conversation_id", "identity_hash"}},
 	// A target cursor wins over a moved one. Reading a part of a transcript
 	// twice is harmless, because its messages deduplicate.
@@ -49,8 +51,8 @@ const inBatch = " IN (SELECT value FROM json_each(?))"
 // Deleting from message_docs also clears the message indexes by trigger. The old
 // index messages_fts is handled apart, because it exists only before the upgrade.
 var rehomeDeleteOrder = []string{
-	"summaries_fts", "message_docs", "summary_messages", "summary_parents", "summary_expansions",
-	"large_files", "context_items", "conversation_pins", "message_aliases", "transcript_cursors",
+	"summaries_fts", "message_docs", summaryMeta, "summary_messages", "summary_parents", "summary_expansions",
+	"large_files", "context_items", "conversation_pins", messageMeta, "message_aliases", "transcript_cursors",
 	"host_compactions", "recall_injections",
 	"messages", "summaries", "conversations",
 }
