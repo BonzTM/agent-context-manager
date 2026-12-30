@@ -54,13 +54,14 @@ func (c *Compactor) summarizeWithGuard(ctx context.Context, in core.SummarizeInp
 			return madeSummary{}, fmt.Errorf("engine: summarize: %w", err)
 		}
 		failed = failed || result.FallbackReason != ""
-		if tokens := c.counter.Count(result.Text); tokens < limitTokens {
+		text := c.redact(result.Text)
+		if tokens := c.counter.Count(text); tokens < limitTokens {
 			fallbacks.add(result.FallbackReason)
-			return madeSummary{text: result.Text, tokens: tokens, provenance: result.SummaryProvenance, failed: failed}, nil
+			return madeSummary{text: text, tokens: tokens, provenance: result.SummaryProvenance, failed: failed}, nil
 		}
 	}
 	fallbacks.add("the summary was not smaller than what it replaces")
-	text := truncateToTokens(joinSources(in.Sources), c.cfg.TruncateTokens)
+	text := c.redact(truncateToTokens(joinSources(in.Sources), c.cfg.TruncateTokens))
 	return madeSummary{
 		text: text, tokens: c.counter.Count(text), failed: failed,
 		provenance: core.SummaryProvenance{Summarizer: core.SummarizerTruncation, Quality: core.QualityPreview},
@@ -130,7 +131,7 @@ func (c *Compactor) offload(ctx context.Context, m core.Message, fallbacks *Fall
 		StorageURI:         path,
 		ByteSize:           int64(len(m.Content)),
 		TokenCount:         m.TokenCount,
-		ExplorationSummary: exploration,
+		ExplorationSummary: c.redact(exploration),
 		Extractor:          extractor,
 	})
 }

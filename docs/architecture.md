@@ -65,6 +65,11 @@ produced it: `summarizer`, `model`, and `quality`, an ordered rank of 0 unknown,
 record are ranked 1 when their fixed header identifies the earlier deterministic
 summarizer, and 0 otherwise, because they may be model summaries.
 
+The project policy redacts every summary, and every description of an offloaded
+file, after it is built and before it is stored. A summary can join a name and a
+value that stand apart in a message, and so form a credential that no message shows.
+This applies to the offline summarizer, to a model, and to the truncation fallback.
+
 ### Compaction loop
 
 Compaction is governed by a two-threshold token budget over the active window:

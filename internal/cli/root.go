@@ -194,7 +194,13 @@ func (a *app) newCompactor(sq *store.SQLite, cfg engine.Config, summarizer core.
 		summarizer = summarize.Deterministic{}
 	}
 	filesDir := store.OffloadDir(a.cfg.DBPath)
-	return engine.New(sq, summarizer, tokens.Heuristic{}, a.clock, cfg, filesDir, a.logger)
+	return engine.New(sq, summarizer, tokens.Heuristic{}, a.clock, cfg, filesDir, a.redactText, a.logger)
+}
+
+// redactText applies the project policy to text that acm derives from messages.
+func (a *app) redactText(text string) string {
+	redacted, _ := a.policy.RedactText(text)
+	return redacted
 }
 
 // summarizerByName builds the configured summarizer. "claude"/"codex" reuse the

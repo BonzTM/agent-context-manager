@@ -35,7 +35,12 @@ func (s *SQLite) AppendBatch(ctx context.Context, in core.BatchInput) (out []cor
 	if err != nil {
 		return nil, err
 	}
-	if err = placeNewRows(ctx, tx, in.ConversationID, tail, out); err != nil {
+	if in.Reorder {
+		err = sortByTime(ctx, tx, in.ConversationID, out)
+	} else {
+		err = placeNewRows(ctx, tx, in.ConversationID, tail, out)
+	}
+	if err != nil {
 		return nil, err
 	}
 	for _, hint := range in.OriginHints {
@@ -60,11 +65,15 @@ func (s *SQLite) AppendBatch(ctx context.Context, in core.BatchInput) (out []cor
 func appendAll(ctx context.Context, tx *sql.Tx, in core.BatchInput, lastSeq int64, now time.Time) ([]core.AppendOutcome, error) {
 	out := make([]core.AppendOutcome, 0, len(in.Messages))
 	created := false
+	named := namedIDs(in)
 	for _, message := range in.Messages {
 		if message.ConversationID != in.ConversationID {
 			return nil, errors.New("store: batch message belongs to another conversation")
 		}
 		existing, externalID, err := findStored(ctx, tx, message)
+		if err == nil && existing == nil && in.MatchImported {
+			existing, err = findImported(ctx, tx, message, externalID, named)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -167,6 +176,47 @@ func findStored(ctx context.Context, tx *sql.Tx, in core.MessageInput) (*core.Me
 		existing, err = claimFinal(ctx, tx, in, hash)
 	}
 	return existing, in.ExternalID, err
+}
+
+// namedIDs collects every message and turn ID that a backfill batch names.
+func namedIDs(in core.BatchInput) map[string]bool {
+	if !in.MatchImported {
+		return nil
+	}
+	named := make(map[string]bool, 2*len(in.Messages))
+	for _, message := range in.Messages {
+		named[message.ExternalID], named[message.FinalSlotID], named[message.TurnID] = true, true, true
+	}
+	for _, hint := range in.OriginHints {
+		named[hint.TurnID] = true
+	}
+	return named
+}
+
+// findImported finds an answer that an older version recovered under an ID that the
+// complete transcripts do not name, without its host time. A row with a known turn,
+// or with a named ID, is the answer of that turn, also when the text is equal. The
+// caller stores the time, so each such row matches one transcript entry.
+func findImported(ctx context.Context, tx *sql.Tx, in core.MessageInput, externalID string, named map[string]bool) (*core.Message, error) {
+	if in.Role != core.RoleAssistant || in.EventAt.IsZero() || strings.TrimSpace(in.Content) == "" {
+		return nil, nil //nolint:nilnil // nil means "no imported answer", which is not an error
+	}
+	rows, err := queryMessages(ctx, tx, selectMessages+" WHERE m.conversation_id = ? AND m.role = ? AND m.content = ? AND "+
+		metaEventAt+" = '' AND "+metaTurnID+" = '' AND "+metaAgentID+" = ? ORDER BY m.seq",
+		in.ConversationID, string(in.Role), in.Content, in.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	hash := core.IdentityHash(externalID, string(in.Role), in.Content, in.Raw)
+	for i := range rows {
+		if rows[i].ExternalID == "" || named[rows[i].ExternalID] {
+			continue
+		}
+		if claimed, aErr := addAlias(ctx, tx, &rows[i], hash); aErr != nil || claimed {
+			return &rows[i], aErr
+		}
+	}
+	return nil, nil //nolint:nilnil // nil means "no unclaimed answer", which is not an error
 }
 
 // findSlot resolves a message whose external ID names a turn slot. The slot's

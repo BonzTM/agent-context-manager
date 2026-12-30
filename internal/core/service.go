@@ -77,6 +77,9 @@ type IngestRequest struct {
 	OriginHints []OriginHint
 	Cursor      *TranscriptCursor // saved with the messages it produced
 	DryRun      bool              // report what would be stored without storing it
+	Reorder     bool              // see BatchInput
+
+	MatchImported bool // see BatchInput
 }
 
 // PolicyDecision reports only counts and exclusion state; it never carries
@@ -137,7 +140,7 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (IngestResult, 
 	}
 	outcomes, err := s.store.AppendBatch(ctx, BatchInput{
 		ConversationID: conversationID, Messages: inputs,
-		OriginHints: req.OriginHints, Cursor: req.Cursor, DryRun: req.DryRun,
+		OriginHints: req.OriginHints, Cursor: req.Cursor, DryRun: req.DryRun, Reorder: req.Reorder, MatchImported: req.MatchImported,
 	})
 	if err != nil {
 		return IngestResult{}, fmt.Errorf("ingest: append messages: %w", err)

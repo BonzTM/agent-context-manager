@@ -90,6 +90,13 @@ type BatchInput struct {
 	OriginHints    []OriginHint
 	Cursor         *TranscriptCursor
 	DryRun         bool // report the outcome, then roll back
+	// Reorder sorts all unsummarized rows by time. Only a backfill needs it: older
+	// versions appended recovered answers after the whole conversation.
+	Reorder bool
+	// MatchImported matches such an answer by its text when the batch does not name
+	// its ID. It needs the complete transcripts of the conversation, because
+	// otherwise an unknown ID can belong to another turn with the same text.
+	MatchImported bool
 }
 
 // AppendOutcome is the stored row for one input and whether it was new.

@@ -110,7 +110,7 @@ func seedBenchConversation(b *testing.B) (*engine.Compactor, *store.SQLite, stri
 	}
 	cfg := engine.DefaultConfig()
 	cfg.MaxIterations = 10_000 // finish in one pass so runs are comparable
-	comp := engine.New(sq, summarize.Deterministic{}, tokens.Heuristic{}, clock, cfg, b.TempDir(), nil)
+	comp := engine.New(sq, summarize.Deterministic{}, tokens.Heuristic{}, clock, cfg, b.TempDir(), nil, nil)
 	return comp, sq, conversation.ID
 }
 

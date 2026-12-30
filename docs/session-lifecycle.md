@@ -14,6 +14,22 @@ receive automatic recall and drill-down but create no conversation/message rows.
 If patterns overlap, ignore wins. The older `exclude_sessions` key remains a
 compatibility alias for `stateless_sessions`.
 
+## Backfill
+
+`acm backfill` adds assistant text that is in a host transcript and not in the
+database. It is a dry run without `--apply`. You can repeat it.
+
+- **Order.** With `--apply`, it sorts all messages that no summary covers by time: the
+  time of the host, else the capture time. Recovered text that is older than the
+  summarized part goes directly after that part, because a summary records a range.
+  A conversation in the wrong order is therefore repaired only while no summary covers
+  it. Run a backfill before `acm compact`.
+- **Answers of earlier versions.** The backfill of 1.3 and 1.4 could store an answer
+  under an ID that no transcript contains, and without its time. A backfill matches such
+  an answer by its text, and then stores the time. It does so only if all transcripts of
+  the conversation are available, no transcript names the ID, and the row has no known
+  turn. Otherwise both messages stay, because two turns can end with the same words.
+
 ## Pins
 
 `acm pin <conversation-id>` permanently exempts a conversation from retention
