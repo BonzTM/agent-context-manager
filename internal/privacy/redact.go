@@ -28,6 +28,10 @@ type redactor struct {
 	allowed   []string
 	only      string // restricts the run to one class; empty selects all
 	counts    Counts
+	// kubernetes is set while the text is a Secret manifest.
+	kubernetes bool
+	// webKey is set while the text holds a JSON Web Key.
+	webKey bool
 }
 
 // RedactText replaces every recognized secret in value and reports the match
@@ -85,6 +89,10 @@ func (r *redactor) text(value string, depth int) string {
 	if len(value) < minSecretText {
 		return value
 	}
+	outer, outerKey := r.kubernetes, r.webKey
+	r.kubernetes = outer || isKubernetesSecret(r.detectors.kubernetes, value)
+	r.webKey = strings.Contains(value, `"kty"`)
+	defer func() { r.kubernetes, r.webKey = outer, outerKey }()
 	if depth >= maxJSONDepth {
 		return r.plain(value)
 	}
@@ -170,14 +178,4 @@ func (s *splicer) result() string {
 	}
 	s.output.WriteString(s.source[s.last:])
 	return s.output.String()
-}
-
-// detectorRevision changes when detection finds more than it did before, so an
-// interrupted scrub starts over instead of trusting work by older rules.
-const detectorRevision = "2"
-
-// Fingerprint identifies the rules that decide what is redacted.
-func (policy *Policy) Fingerprint() string {
-	sum := sha256.Sum256([]byte(detectorRevision + "\x00" + strings.Join(policy.allowedValues, "\x00")))
-	return hex.EncodeToString(sum[:8])
 }

@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -17,6 +18,7 @@ type assignment struct {
 	keyQuote string // the quote around the name, with its escaping
 	kind     keyKind
 	form     valueForm
+	keyStart int
 	list     bool // the value is an element of a quoted list
 	start    int  // value start, inside any quotes
 	end      int
@@ -27,6 +29,7 @@ type assignment struct {
 // cost is linear, and it accepts quotes escaped at any depth.
 func (r *redactor) assignments(value string) string {
 	output := splicer{source: value}
+	var within region
 	for index := 0; index < len(value); {
 		offset := strings.IndexAny(value[index:], ":=")
 		if offset < 0 {
@@ -35,9 +38,23 @@ func (r *redactor) assignments(value string) string {
 		at := index + offset
 		found, next := parseAssignment(value, at, output.last)
 		index = next
+		if at >= within.end {
+			within = region{}
+		}
+		if found.key != "" && within.kind == keyNone {
+			within = r.openRegion(value, found.key, found.keyStart, next)
+		}
 		if found.kind == keyNone {
+			index = max(index, r.inheritedAssignment(&output, found, within, next))
 			continue
 		}
+		if found.blockScalar(value, found.keyStart, next) {
+			if r.replaceValue(&output, found) {
+				index = found.end
+			}
+			continue
+		}
+		index = max(index, r.listItems(&output, found, found.keyStart, next))
 		for ok := true; ok; found, ok = nextListItem(value, found) {
 			if r.replaceValue(&output, found) {
 				index = max(found.end, next)
@@ -45,6 +62,27 @@ func (r *redactor) assignments(value string) string {
 		}
 	}
 	return output.result()
+}
+
+// inheritedAssignment redacts a member of a collection and returns where the scan
+// resumes.
+func (r *redactor) inheritedAssignment(output *splicer, found assignment, within region, after int) int {
+	if within.kind == keyNone || found.key == "" || found.key == "REDACTED" { // the last one is a marker
+		return after
+	}
+	found.kind = within.kind
+	if !found.blockScalar(output.source, found.keyStart, after) {
+		found.locateValue(output.source, after)
+	}
+	if found.end <= found.start {
+		return after
+	}
+	redacted, ok := r.inheritedValue(found.kind, found.key, output.source[found.start:found.end], found.form)
+	if !ok {
+		return after
+	}
+	output.replace(found.start, found.end, redacted)
+	return found.end
 }
 
 // nextListItem returns the quoted element after found in "name": ["a", "b"].
@@ -84,7 +122,7 @@ func parseAssignment(value string, at, floor int) (found assignment, next int) {
 	if !ok {
 		return found, after
 	}
-	found.key, found.keyQuote = keyBefore(value, at, floor)
+	found.key, found.keyQuote, found.keyStart = keyBefore(value, at, floor)
 	found.kind = classifyKey(found.key)
 	if found.kind == keyNone {
 		return found, after
@@ -140,7 +178,7 @@ func isKeyByte(c byte) bool {
 
 // keyBefore returns the name that ends before offset at, without crossing
 // floor, and the quote around it.
-func keyBefore(value string, at, floor int) (key, quote string) {
+func keyBefore(value string, at, floor int) (key, quote string, start int) {
 	end := at
 	for limit := at - maxSpaces; end > floor && end > limit && (value[end-1] == ' ' || value[end-1] == '\t'); {
 		end--
@@ -156,11 +194,16 @@ func keyBefore(value string, at, floor int) (key, quote string) {
 		}
 		quote = value[end:quoteEnd]
 	}
-	start := end
+	start = end
 	for start > floor && end-start <= maxKeyLength && isKeyByte(value[start-1]) {
 		start--
 	}
-	return trimEscapeLetter(value, start, end), quote
+	key = trimEscapeLetter(value, start, end)
+	start = end - len(key)
+	if quote != "" && start > floor && value[start-1] == quote[len(quote)-1] {
+		start -= len(quote)
+	}
+	return key, quote, max(start, floor)
 }
 
 // trimEscapeLetter drops the letter of an escaped line break or tab in front of
@@ -170,7 +213,7 @@ func trimEscapeLetter(value string, start, end int) string {
 	if start == 0 || key == "" || value[start-1] != '\\' || strings.IndexByte("nrt", key[0]) < 0 {
 		return key
 	}
-	if classifyKey(key[1:]) == keyNone {
+	if rest := key[1:]; classifyKey(rest) == keyNone && !isNeutral(rest) && !isKubernetesData(rest) {
 		return key
 	}
 	return key[1:]
@@ -374,8 +417,12 @@ func (r *redactor) namedValues(value string) string {
 	if !containsAny(value, []string{"value", "VALUE", "Value"}) {
 		return value
 	}
+	return r.namedPairs(r.namedPairs(value, r.detectors.named), r.detectors.attributes)
+}
+
+func (r *redactor) namedPairs(value string, expression *regexp.Regexp) string {
 	output := splicer{source: value}
-	for _, match := range r.detectors.named.FindAllStringSubmatchIndex(value, -1) {
+	for _, match := range expression.FindAllStringSubmatchIndex(value, -1) {
 		key := value[match[2]:match[3]]
 		found := assignment{key: key, kind: classifyKey(key), form: valueForm{env: true}}
 		if found.kind == keyNone || match[1] < output.last {

@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,7 +15,6 @@ var ErrScrubConflict = errors.New("store: row changed during scrub")
 
 const (
 	scrubBusyTimeoutMillis = 60_000
-	scrubCursorKey         = "scrub_cursor"
 	mergeStepPages         = 1000
 )
 
@@ -26,6 +24,9 @@ type ScrubTarget struct {
 	Table   string
 	key     string
 	Columns []string
+	// appendOnly is true when stored text never changes in place, except to a
+	// form derived from the same row.
+	appendOnly bool
 }
 
 // ScrubTargets lists every table that stores captured text, in scrub order.
@@ -35,12 +36,12 @@ type ScrubTarget struct {
 func ScrubTargets() []ScrubTarget {
 	return []ScrubTarget{
 		{Table: "conversations", key: "id", Columns: []string{"title", "session_id"}},
-		{Table: "messages", key: "id", Columns: []string{"content", "raw", "tool_name", "external_id"}},
+		{Table: "messages", key: "id", Columns: []string{"content", "raw", "tool_name", "external_id"}, appendOnly: true},
 		{Table: messageMeta, key: "message_id", Columns: []string{"turn_id", "agent_id"}},
 		{Table: "summaries", key: "id", Columns: []string{"content"}},
 		{Table: "large_files", key: "id", Columns: []string{"exploration_summary"}},
 		{Table: "host_compactions", key: "epoch", Columns: []string{"summary"}},
-		{Table: "messages_fts", key: "message_id", Columns: []string{"content"}},
+		{Table: "messages_fts", key: "message_id", Columns: []string{"content"}, appendOnly: true},
 		{Table: "summaries_fts", key: "summary_id", Columns: []string{"content"}},
 	}
 }
@@ -58,12 +59,10 @@ type ScrubChange struct {
 	After  []string
 }
 
-// ScrubCursor records the last completed row of an interrupted scrub.
-type ScrubCursor struct {
-	Fingerprint string `json:"fingerprint"`
-	Table       string `json:"table"`
-	RowID       int64  `json:"rowid"`
-	Key         string `json:"key"`
+// ScrubMark names the last row of a target that a scrub has checked.
+type ScrubMark struct {
+	RowID int64
+	Key   string
 }
 
 // ScrubBatch reads the rows after a rowid until it holds maxRows rows or
@@ -118,14 +117,9 @@ func scanScrubRow(rows *sql.Rows, columns int) (ScrubRow, error) {
 	return row, err
 }
 
-// ApplyScrubBatch rewrites the changed rows and advances the cursor in one
-// transaction. Message ids and identity hashes stay as they are, so ingesting
+// ApplyScrubBatch rewrites the changed rows in one transaction. Message ids and identity hashes stay as they are, so ingesting
 // the same source event again still finds the existing row.
-func (s *SQLite) ApplyScrubBatch(ctx context.Context, target ScrubTarget, changes []ScrubChange, cursor ScrubCursor) (err error) {
-	encoded, err := json.Marshal(cursor)
-	if err != nil {
-		return fmt.Errorf("store: encode scrub cursor: %w", err)
-	}
+func (s *SQLite) ApplyScrubBatch(ctx context.Context, target ScrubTarget, changes []ScrubChange) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin scrub batch: %w", err)
@@ -142,10 +136,6 @@ func (s *SQLite) ApplyScrubBatch(ctx context.Context, target ScrubTarget, change
 		if err = rewriteScrubRow(ctx, tx, target, change); err != nil {
 			return err
 		}
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
-ON CONFLICT (key) DO UPDATE SET value = excluded.value`, scrubCursorKey, string(encoded)); err != nil {
-		return fmt.Errorf("store: save scrub cursor: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit scrub batch: %w", err)
@@ -181,52 +171,31 @@ func rewriteScrubRow(ctx context.Context, tx *sql.Tx, target ScrubTarget, change
 	return nil
 }
 
-// LoadScrubCursor returns the cursor of an interrupted scrub. ok is false when
-// there is none, when other rules wrote it, or when its row no longer has the
-// same rowid (VACUUM may renumber rows); the caller then starts over.
-func (s *SQLite) LoadScrubCursor(ctx context.Context, fingerprint string) (cursor ScrubCursor, ok bool, err error) {
-	var encoded string
-	err = s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = ?", scrubCursorKey).Scan(&encoded)
-	if errors.Is(err, sql.ErrNoRows) {
-		return cursor, false, nil
+// MarkHolds reports whether every row up to mark is one that the scrub has
+// checked, so that only later rows are left. New rows get a higher rowid than all
+// others, unless the last row was deleted before them or VACUUM renumbered rows; the
+// marked row then has another key. Targets whose rows change in place never hold.
+func (s *SQLite) MarkHolds(ctx context.Context, target ScrubTarget, mark ScrubMark) (bool, error) {
+	if !target.appendOnly || mark.RowID == 0 {
+		return false, nil
 	}
-	if err != nil {
-		return cursor, false, fmt.Errorf("store: load scrub cursor: %w", err)
-	}
-	if unreadable := json.Unmarshal([]byte(encoded), &cursor); unreadable != nil {
-		// A damaged cursor only costs a scan from the start.
-		cursor = ScrubCursor{}
-	}
-	if cursor.Fingerprint != fingerprint {
-		return ScrubCursor{}, false, nil
-	}
-	for _, target := range ScrubTargets() {
-		if target.Table == cursor.Table {
-			return s.checkScrubCursor(ctx, target, cursor)
-		}
-	}
-	return ScrubCursor{}, false, nil
-}
-
-func (s *SQLite) checkScrubCursor(ctx context.Context, target ScrubTarget, cursor ScrubCursor) (ScrubCursor, bool, error) {
 	if gone, err := targetGone(ctx, s.db, target); err != nil || gone {
-		return cursor, gone, err // the rows went away with the table, so continue after it
+		return gone, err
 	}
 	var key string
-	err := s.db.QueryRowContext(ctx, "SELECT "+target.key+" FROM "+target.Table+" WHERE rowid = ?", cursor.RowID).Scan(&key)
+	err := s.db.QueryRowContext(ctx, "SELECT "+target.key+" FROM "+target.Table+" WHERE rowid = ?", mark.RowID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ScrubCursor{}, false, nil
+		return false, nil
 	}
-	if err != nil {
-		return ScrubCursor{}, false, fmt.Errorf("store: check scrub cursor: %w", err)
-	}
-	return cursor, key == cursor.Key, nil
+	return key == mark.Key, wrapLifecycleError(err, "check scrub mark")
 }
 
-// ClearScrubCursor forgets the resume point after a completed scrub.
-func (s *SQLite) ClearScrubCursor(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM meta WHERE key = ?", scrubCursorKey)
-	return wrapLifecycleError(err, "clear scrub cursor")
+// DataVersion changes when another connection has committed to the database
+// (https://www.sqlite.org/pragma.html#pragma_data_version).
+func (s *SQLite) DataVersion(ctx context.Context) (int64, error) {
+	var version int64
+	err := s.db.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version)
+	return version, wrapLifecycleError(err, "read data version")
 }
 
 // PrepareScrub makes SQLite overwrite freed bytes with zeros on this

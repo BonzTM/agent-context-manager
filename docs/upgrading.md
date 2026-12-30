@@ -227,6 +227,12 @@ apply. For such a project, run `acm storage upgrade --reclaim`.
 
 If step 6 emptied a file outside a `.acm/` directory, scrub it with
 `acm --db <file> scrub --apply`.
+This changes only that file and the offloaded files of acm that it records. Other
+files in the same directory stay as they are.
+
+You can repeat an interrupted scrub. Each run checks every row and file from the
+start. A warning that files `were not checked` names no error: acm did not write
+them.
 
 ## 9. Prune (optional)
 

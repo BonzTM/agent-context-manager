@@ -2,6 +2,7 @@ package privacy
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,9 +116,13 @@ func defaultPolicy(tb testing.TB) *Policy {
 	return policy
 }
 
+func allSecretCases() []secretCase {
+	return slices.Concat(secretCases(), structuredCases(), commandCases(), tokenCases())
+}
+
 func TestRedactTextCoversEveryFormatAtEveryEscapeDepth(t *testing.T) {
 	policy := defaultPolicy(t)
-	for _, test := range secretCases() {
+	for _, test := range allSecretCases() {
 		once := escapeJSON(t, test.text)
 		twice := escapeJSON(t, once)
 		forms := []struct{ name, text string }{
@@ -136,7 +141,7 @@ func TestRedactTextCoversEveryFormatAtEveryEscapeDepth(t *testing.T) {
 				if strings.Contains(redacted, test.secret) {
 					t.Fatalf("secret survived:\n in: %s\nout: %s", form.text, redacted)
 				}
-				if form.name == "plain" && counts[test.class] == 0 {
+				if form.name == "plain" && test.class != "" && counts[test.class] == 0 {
 					t.Fatalf("counts = %v, want class %s; out: %s", counts, test.class, redacted)
 				}
 				if json.Valid([]byte(form.text)) && !json.Valid([]byte(redacted)) {
@@ -280,7 +285,7 @@ func TestApplyRedactsRequestMetadata(t *testing.T) {
 }
 
 func FuzzRedactText(f *testing.F) {
-	for _, test := range secretCases() {
+	for _, test := range allSecretCases() {
 		f.Add(test.text)
 		f.Add(`{"out":` + encodeJSONString(test.text) + `}`)
 	}
@@ -318,6 +323,9 @@ func adversarialTexts() map[string]string {
 		"flags":           megabyte("--password --token "),
 		"backslashes":     megabyte(`password=\`),
 		"curl":            megabyte("curl "),
+		"block scalars":   megabyte("password: |\n"),
+		"open objects":    megabyte("secrets: {"),
+		"yaml maps":       megabyte("secrets:\n  a: b\n"),
 		"nested segments": megabyte(`{"a":{"b":1}} `),
 	}
 }

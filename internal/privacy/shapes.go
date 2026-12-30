@@ -43,92 +43,74 @@ type shapeSpec struct {
 	gates      []string
 	expression *regexp.Regexp
 	accept     func(string) bool
+	named      bool // group 1 is a name that must read as a secret, group 2 the value
 }
 
 type detectorSet struct {
-	shapes   []shapeSpec
-	commands []shapeSpec
-	markup   *regexp.Regexp
-	named    *regexp.Regexp
-	netrc    *regexp.Regexp
-	personal *regexp.Regexp
+	shapes     []shapeSpec
+	commands   []shapeSpec
+	markup     *regexp.Regexp
+	named      *regexp.Regexp
+	attributes *regexp.Regexp
+	netrc      *regexp.Regexp
+	kubernetes *regexp.Regexp
+	personal   *regexp.Regexp
 }
 
 // boundary stands in for \b. A token directly after an escaped newline
 // (\nghp_...) has a letter before it, which \b would treat as the same word.
 const boundary = `(?:^|[^A-Za-z0-9]|\\[nrt])`
 
-func shapeExpressions() []struct {
-	class, body string
-	gates       []string
-	accept      func(string) bool
-} {
-	return []struct {
-		class, body string
-		gates       []string
-		accept      func(string) bool
-	}{
-		{classAWS, `(?:AKIA|ASIA)[A-Z0-9]{16}\b`, []string{"AKIA", "ASIA"}, nil},
-		{classGitHub, `(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})`, []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, nil},
-		{classGitLab, `(?:gl(?:pat|dt|rt|rtr|ptt|cbt|soat|ft|imt|agent|oas|ffct)-[A-Za-z0-9_.=-]{16,}|GR1348941[A-Za-z0-9_-]{16,})`, []string{"gl", "GR1348941"}, nil},
-		{classNPM, `npm_[A-Za-z0-9]{20,}`, []string{"npm_"}, nil},
-		{classGoogle, `(?:AIza[A-Za-z0-9_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,})`, []string{"AIza", "GOCSPX-", "ya29."}, nil},
-		{classSlack, `(?:xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|hooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9/_-]{16,})`, []string{"xox", "xapp-", "hooks.slack.com/"}, nil},
-		{classVault, `hv[sbr]\.[A-Za-z0-9_-]{16,}`, []string{"hvs.", "hvb.", "hvr."}, nil},
-		{classCeph, `AQ[A-Za-z0-9+/]{10,}={1,2}`, []string{"AQ"}, nil},
-		{classJWT, `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`, []string{"eyJ"}, nil},
-		{classAPIToken, `(?:sk-[A-Za-z0-9_-]{20,}|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|do[opr]_v1_[a-f0-9]{32,}|hf_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{32,}|dckr_(?:pat|oat)_[A-Za-z0-9_-]{16,}|tskey-[A-Za-z0-9-]{16,}|AGE-SECRET-KEY-1[A-Z0-9]{32,})`, []string{"sk-", "k_live_", "k_test_", "SG.", "_v1_", "hf_", "pypi-", "dckr_", "tskey-", "AGE-SECRET-KEY-1"}, nil},
-		{classBearer, `(?i:Bearer)[ \t]+([A-Za-z0-9._~+/=-]{12,})`, []string{"earer", "EARER"}, func(token string) bool {
-			return !isRedacted(token) && (hasDigit(token) || len(token) >= 16)
-		}},
-	}
-}
-
 func compileDetectors() (*detectorSet, error) {
 	set := &detectorSet{}
-	for _, spec := range shapeExpressions() {
-		body := spec.body
-		if spec.class != classBearer {
+	for _, shape := range tokenShapes() {
+		body := shape.body
+		if !strings.Contains(strings.ReplaceAll(strings.ReplaceAll(body, `\(`, ""), "(?", ""), "(") {
 			body = "(" + body + ")"
 		}
-		compiled, err := compileExpression(spec.class, boundary+body)
+		compiled, err := compileExpression(shape.class, boundary+body)
 		if err != nil {
 			return nil, err
 		}
-		set.shapes = append(set.shapes, shapeSpec{spec.class, spec.gates, compiled, spec.accept})
+		set.shapes = append(set.shapes, shapeSpec{class: shape.class, gates: shape.gates, expression: compiled, accept: shape.accept})
 	}
-	notNumeric := func(value string) bool { return strings.Trim(value, "0123456789") != "" }
-	for _, command := range []struct {
-		gate, body string
+	for _, command := range commandShapes() {
+		compiled, err := compileExpression(command.gates[0], boundary+command.body)
+		if err != nil {
+			return nil, err
+		}
+		set.commands = append(set.commands, shapeSpec{class: classCredential, gates: command.gates, expression: compiled, accept: notNumeric, named: command.named})
+	}
+	return set, set.compileContexts()
+}
+
+func notNumeric(value string) bool { return strings.Trim(value, "0123456789") != "" }
+
+// compileContexts compiles the expressions that only locate a name and a value.
+func (set *detectorSet) compileContexts() error {
+	const (
+		quote = `\\*["']?`
+		gap   = `(?:\s|\\+[nrt])+`
+	)
+	for _, context := range []struct {
+		name, expression string
+		target           **regexp.Regexp
 	}{
-		{"curl", boundary + `curl\b[^\n|;]*?[ \t](?:-u|--user|--proxy-user)[ =]*\\*["']?[^\s:"'\\]+:([^\s"'\\]+)`},
-		{"sshpass", boundary + `sshpass[ \t]+-p[ \t]*\\*["']?([^\s"'\\]+)`},
-		{"mysql", boundary + `mysql(?:dump|admin)?[ \t][^\n|;]*?-p([^\s"'\\]+)`},
+		{"markup", `<([A-Za-z0-9_.:-]+)>([^<>\n]+)</`, &set.markup},
+		{"name/value", `(?i)\bname` + quote + `:[ \t]*` + quote + `([A-Za-z0-9_.-]+)` + quote +
+			`[ \t]*(?:,|\r?\n|\\+n)(?:\s|\\+[nrt])*` + quote + `value` + quote + `:[ \t]*`, &set.named},
+		{"attribute pair", `(?i)\b(?:name|key)[ \t]*=[ \t]*\\*["']([A-Za-z0-9_.:-]+)\\*["']` + gap + `value[ \t]*=[ \t]*`, &set.attributes},
+		{"netrc", boundary + `(?:machine` + gap + `[^\s\\]+|default)` + gap + `((?:(?:login|account)` + gap + `[^\s\\]+` + gap + `)*)password` + gap, &set.netrc},
+		{"kubernetes secret", boundary + `kind` + quote + `:[ \t]*` + quote + `Secret\b`, &set.kubernetes},
+		{classPersonal, `(?i)\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`, &set.personal},
 	} {
-		compiled, err := compileExpression(command.gate, command.body)
+		compiled, err := compileExpression(context.name, context.expression)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		set.commands = append(set.commands, shapeSpec{classCredential, []string{command.gate}, compiled, notNumeric})
+		*context.target = compiled
 	}
-	var err error
-	if set.markup, err = compileExpression("markup", `<([A-Za-z0-9_.:-]+)>([^<>\n]+)</`); err != nil {
-		return nil, err
-	}
-	const quote = `\\*["']?`
-	named := `(?i)\bname` + quote + `:[ \t]*` + quote + `([A-Za-z0-9_.-]+)` + quote +
-		`[ \t]*(?:,|\r?\n|\\+n)(?:\s|\\+[nrt])*` + quote + `value` + quote + `:[ \t]*`
-	if set.named, err = compileExpression("name/value", named); err != nil {
-		return nil, err
-	}
-	const gap = `(?:\s|\\+[nrt])+`
-	netrc := boundary + `(?:machine` + gap + `[^\s\\]+|default)` + gap + `((?:(?:login|account)` + gap + `[^\s\\]+` + gap + `)*)password` + gap
-	if set.netrc, err = compileExpression("netrc", netrc); err != nil {
-		return nil, err
-	}
-	personal := `(?i)\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`
-	set.personal, err = compileExpression(classPersonal, personal)
-	return set, err
+	return nil
 }
 
 func compileExpression(name, expression string) (*regexp.Regexp, error) {
@@ -159,12 +141,19 @@ func (r *redactor) shape(value string, spec shapeSpec) string {
 	}
 	output := splicer{source: value}
 	for _, match := range spec.expression.FindAllStringSubmatchIndex(value, -1) {
-		secret := value[match[2]:match[3]]
+		group := match[2:4]
+		if spec.named {
+			if classifyKey(value[match[2]:match[3]]) == keyNone {
+				continue
+			}
+			group = match[4:6]
+		}
+		secret := value[group[0]:group[1]]
 		if isRedacted(secret) || isReference(secret) || (spec.accept != nil && !spec.accept(secret)) {
 			continue
 		}
 		if marker, ok := r.marker(spec.class, secret); ok {
-			output.replace(match[2], match[3], marker)
+			output.replace(group[0], group[1], marker)
 		}
 	}
 	return output.result()
