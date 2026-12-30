@@ -35,6 +35,13 @@ func (r *rehomer) verify(ctx context.Context, tx *sql.Tx, id string) error {
 			return fmt.Errorf("%w: %s rows of %s are missing or different", errRehomeUnverified, table, id)
 		}
 	}
+	conflict, err := rawConflict(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if conflict {
+		return fmt.Errorf("%w: payloads of %s are different", errRehomeUnverified, id)
+	}
 	return verifyFiles(ctx, tx, id)
 }
 

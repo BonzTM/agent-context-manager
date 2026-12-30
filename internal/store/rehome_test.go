@@ -433,8 +433,9 @@ func TestListRehomeConversationsReadsRecordedDirectories(t *testing.T) {
 }
 
 func TestRehomeDeletesEveryRelocatedTable(t *testing.T) {
-	if len(rehomeDeleteOrder) != len(rehomeTables)+len(rehomeSearchTables) {
-		t.Fatalf("delete order names %d tables, want %d", len(rehomeDeleteOrder), len(rehomeTables)+len(rehomeSearchTables))
+	// Triggers on message_docs clear the message indexes.
+	if want := len(rehomeTables) + len([]string{"summaries_fts", messageDocs}); len(rehomeDeleteOrder) != want {
+		t.Fatalf("delete order names %d tables, want %d", len(rehomeDeleteOrder), want)
 	}
 	for table := range rehomeTables {
 		if !slices.Contains(rehomeDeleteOrder, table) {

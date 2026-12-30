@@ -55,8 +55,9 @@ A conversation that receives a message or a pin while the backup is written is k
 
 Apply mode creates an owner-only `pre-prune-*.db` snapshot through SQLite
 `VACUUM INTO`, reopens it, and requires integrity/FTS parity before beginning the
-bounded delete transaction. It removes message and summary FTS rows explicitly,
-then relies on foreign-key cascades for the conversation DAG. Offloaded files are
+bounded delete transaction. It removes summary FTS rows explicitly,
+then relies on foreign-key cascades for the conversation DAG and on triggers for the
+message indexes. Offloaded files are
 removed after commit; a cleanup error names the verified backup needed for
 rollback.
 

@@ -94,7 +94,7 @@ func appendAll(ctx context.Context, tx *sql.Tx, in core.BatchInput, lastSeq int6
 }
 
 // newMessage builds the row to insert. The identity hash covers the complete
-// redacted raw payload, so anything that shortens Raw must do it after this.
+// redacted payload, so Raw is reduced only after the hash is known.
 func newMessage(in core.MessageInput, seq int64, now time.Time) core.Message {
 	idHash := core.IdentityHash(in.ExternalID, string(in.Role), in.Content, in.Raw)
 	captured := now
@@ -115,7 +115,7 @@ func newMessage(in core.MessageInput, seq int64, now time.Time) core.Message {
 		ToolName:       in.ToolName,
 		ExternalID:     in.ExternalID,
 		IdentityHash:   idHash,
-		Raw:            in.Raw,
+		Raw:            reduceRaw(in.Raw, in.Content),
 		CreatedAt:      captured,
 		Origin:         origin,
 		AgentID:        in.AgentID,
@@ -124,6 +124,9 @@ func newMessage(in core.MessageInput, seq int64, now time.Time) core.Message {
 	}
 }
 
+// insertMessage writes the row, and triggers add it to the search indexes. Until
+// the storage upgrade is complete the old index still serves searches, so it gets
+// the row too.
 func insertMessage(ctx context.Context, tx *sql.Tx, m core.Message) error {
 	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -131,6 +134,10 @@ func insertMessage(ctx context.Context, tx *sql.Tx, m core.Message) error {
 		m.ToolName, m.ExternalID, m.IdentityHash, m.Raw, fmtTime(m.CreatedAt),
 		string(m.Origin), m.AgentID, m.TurnID, fmtOptionalTime(m.EventAt)); err != nil {
 		return fmt.Errorf("store: insert message: %w", err)
+	}
+	layout, err := searchLayout(ctx, tx, "main")
+	if err != nil || layout == LayoutReady {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO messages_fts (content, message_id, conversation_id, role) VALUES (?, ?, ?, ?)",

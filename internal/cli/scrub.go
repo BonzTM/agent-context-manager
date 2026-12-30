@@ -147,21 +147,26 @@ func (s *scrubber) finalize(ctx context.Context) error {
 	if err := s.store.EraseFreedBytes(ctx); err != nil {
 		return err
 	}
-	s.reportLock(time.Since(start))
+	reportVacuumLock(s.out, time.Since(start))
 	return s.store.ClearScrubCursor(ctx)
 }
 
-func (s *scrubber) reportLock(locked time.Duration) {
-	fmt.Fprintf(s.out, "database locked for %s by the final VACUUM\n", locked.Round(time.Millisecond))
+func reportVacuumLock(out io.Writer, locked time.Duration) {
+	fmt.Fprintf(out, "database locked for %s by the final VACUUM\n", locked.Round(time.Millisecond))
 	if locked >= hookBusyWait {
-		fmt.Fprintf(s.out, "WARNING: hooks wait only %s, so a message captured in that time can be missing.\n", hookBusyWait)
+		fmt.Fprintf(out, "WARNING: hooks wait only %s, so a message captured in that time can be missing.\n", hookBusyWait)
 	}
 }
 
 // preflight refuses --apply while an agent is active or the disk is too full.
 func (s *scrubber) preflight(ctx context.Context) error {
-	if !s.allowActive {
-		last, err := s.store.LastActivity(ctx)
+	return s.app.checkVacuum(ctx, s.store, s.allowActive)
+}
+
+// checkVacuum refuses a VACUUM while an agent is active or the disk is too full.
+func (a *app) checkVacuum(ctx context.Context, sq *store.SQLite, allowActive bool) error {
+	if !allowActive {
+		last, err := sq.LastActivity(ctx)
 		if err != nil {
 			return err
 		}
@@ -170,16 +175,16 @@ func (s *scrubber) preflight(ctx context.Context) error {
 				age.Round(time.Second), activeWindow)
 		}
 	}
-	live, err := s.store.LiveBytes(ctx)
+	live, err := sq.LiveBytes(ctx)
 	if err != nil {
 		return err
 	}
-	free, known, err := freeDiskBytes(filepath.Dir(s.app.cfg.DBPath))
+	free, known, err := freeDiskBytes(filepath.Dir(a.cfg.DBPath))
 	if err != nil {
 		return fmt.Errorf("check free disk space: %w", err)
 	}
 	if !known {
-		s.app.logger.Warn("scrub: free disk space cannot be checked on this platform", "needed_bytes", vacuumCopies*live)
+		a.logger.Warn("free disk space cannot be checked on this platform", "needed_bytes", vacuumCopies*live)
 		return nil
 	}
 	return checkDiskSpace(live, free)

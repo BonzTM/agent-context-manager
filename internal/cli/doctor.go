@@ -20,10 +20,10 @@ func newDoctorCmd(a *app) *cobra.Command {
 		Long: "Opens the resolved database (creating it if necessary), applies any pending\n" +
 			"schema migrations, runs an integrity check (PRAGMA integrity_check plus\n" +
 			"full-text index row parity), and reports the database path, project root,\n" +
-			"and schema version. It warns, without failing, when linked worktrees hold\n" +
-			"their own databases or this database mixes several projects; 'acm rehome'\n" +
-			"repairs both. Use it to verify that acm can reach and initialize a\n" +
-			"project's store.",
+			"schema version, and the state of the storage upgrade. It warns, without\n" +
+			"failing, when linked worktrees hold their own databases or this database\n" +
+			"mixes several projects; 'acm rehome' repairs both. Use it to verify that\n" +
+			"acm can reach and initialize a project's store.",
 		Example: "  acm doctor\n  acm --db /path/to/.acm/acm.db doctor",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -39,6 +39,10 @@ func newDoctorCmd(a *app) *cobra.Command {
 				return err
 			}
 			health, err := store.CheckHealth(ctx, db)
+			if err != nil {
+				return err
+			}
+			storage, err := sq.StorageStatus(ctx)
 			if err != nil {
 				return err
 			}
@@ -58,6 +62,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 			fmt.Fprintf(out, "integrity:      %s\n", health.Integrity)
 			fmt.Fprintf(out, "fts parity:     messages %d/%d, summaries %d/%d\n",
 				health.MessageFTSRows, health.MessageRows, health.SummaryFTSRows, health.SummaryRows)
+			printStorageStatus(out, storage)
 			printIntegrationReport(out, integration)
 			for _, warning := range a.scopeWarnings(ctx, db) {
 				fmt.Fprintln(out, "warning:        "+warning)

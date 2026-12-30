@@ -14,8 +14,10 @@ import (
 )
 
 // messageEvidence are the captured columns that make two rows the same message.
-// Position, estimates and labels may differ between two captures of one event.
-var messageEvidence = []string{"role", "content", "tool_name", "external_id", "identity_hash", "raw"}
+// Position, estimates and labels may differ between two captures of one event. The
+// raw payload counts too, but one database can hold it complete and the other
+// reduced, so rawConflict compares it.
+var messageEvidence = []string{"role", "content", "tool_name", "external_id", "identity_hash"}
 
 func rejectConflicts(ctx context.Context, tx *sql.Tx, id string) error {
 	conflict, err := exists(ctx, tx, `SELECT EXISTS (
@@ -24,10 +26,41 @@ WHERE s.conversation_id = ? AND NOT (`+equalColumns(messageEvidence)+"))", id)
 	if err != nil {
 		return err
 	}
+	if !conflict {
+		conflict, err = rawConflict(ctx, tx, id)
+	}
+	if err != nil {
+		return err
+	}
 	if conflict {
 		return fmt.Errorf("%w: %s", ErrRehomeConflict, id)
 	}
 	return nil
+}
+
+// rawConflict reports whether a message that both databases hold has payloads that
+// still differ after both are reduced.
+func rawConflict(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT s.content, s.raw, t.content, t.raw
+FROM main.messages s JOIN target.messages t ON t.id = s.id
+WHERE s.conversation_id = ? AND t.raw IS NOT s.raw`, id)
+	if err != nil {
+		return false, fmt.Errorf("store: compare payloads: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var sourceContent, sourceRaw, targetContent, targetRaw string
+		if err := rows.Scan(&sourceContent, &sourceRaw, &targetContent, &targetRaw); err != nil {
+			return false, fmt.Errorf("store: scan payloads: %w", err)
+		}
+		if reduceRaw(sourceRaw, sourceContent) != reduceRaw(targetRaw, targetContent) {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("store: iterate payloads: %w", err)
+	}
+	return false, nil
 }
 
 func equalColumns(columns []string) string {
@@ -50,11 +83,8 @@ AND NOT EXISTS (SELECT 1 FROM target.messages t WHERE t.id = s.id) ORDER BY seq`
 	if err != nil || len(missing) == 0 {
 		return 0, len(existing) > 0, err
 	}
-	if _, err = tx.ExecContext(ctx, `
-INSERT INTO target.messages_fts (content, message_id, conversation_id, role)
-SELECT s.content, s.id, s.conversation_id, s.role FROM main.messages s
-WHERE s.conversation_id = ? AND NOT EXISTS (SELECT 1 FROM target.messages t WHERE t.id = s.id)`, id); err != nil {
-		return 0, false, fmt.Errorf("store: index relocated messages: %w", err)
+	if err = prepareIndex(ctx, tx, id); err != nil {
+		return 0, false, err
 	}
 	if len(existing) == 0 {
 		inserted, err = r.insertMissing(ctx, tx, "messages", id)
@@ -70,6 +100,52 @@ WHERE s.conversation_id = ? AND NOT EXISTS (SELECT 1 FROM target.messages t WHER
 		return 0, true, err
 	}
 	return inserted, true, renumber(ctx, tx, id, interleave(existing, missing))
+}
+
+// prepareIndex readies the target for new messages. Its triggers index them, but
+// the old index needs its own rows while the target still searches it. Otherwise
+// payloads of a source that is not upgraded are queued for reduction.
+func prepareIndex(ctx context.Context, tx *sql.Tx, id string) error {
+	layout, err := searchLayout(ctx, tx, rehomeTarget)
+	if err != nil {
+		return err
+	}
+	if layout == LayoutReady {
+		return queuePayloads(ctx, tx, id)
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO target.messages_fts (content, message_id, conversation_id, role)
+SELECT s.content, s.id, s.conversation_id, s.role FROM main.messages s
+WHERE s.conversation_id = ? AND NOT EXISTS (SELECT 1 FROM target.messages t WHERE t.id = s.id)`, id); err != nil {
+		return fmt.Errorf("store: index relocated messages: %w", err)
+	}
+	return nil
+}
+
+// queuePayloads extends the range of payloads to reduce over the documents that the
+// next copied messages get.
+func queuePayloads(ctx context.Context, tx *sql.Tx, id string) error {
+	layout, err := searchLayout(ctx, tx, rehomeSource)
+	if err != nil {
+		return err
+	}
+	_, reducing, err := metaInt(ctx, tx, rehomeSource, rawEndKey)
+	if err != nil || (layout == LayoutReady && !reducing) {
+		return err
+	}
+	var last, count int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM target.sqlite_sequence WHERE name = 'message_docs'), 0),
+    (SELECT COUNT(*) FROM main.messages WHERE conversation_id = ?)`, id).Scan(&last, &count); err != nil {
+		return fmt.Errorf("store: read last document: %w", err)
+	}
+	if _, queued, err := metaInt(ctx, tx, rehomeTarget, rawEndKey); err != nil {
+		return err
+	} else if !queued {
+		if err := setMetaInt(ctx, tx, rehomeTarget, rawCursorKey, last); err != nil {
+			return err
+		}
+	}
+	return setMetaInt(ctx, tx, rehomeTarget, rawEndKey, last+count)
 }
 
 // orderedMessage is the part of a message that decides its merged position.

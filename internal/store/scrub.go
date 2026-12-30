@@ -29,7 +29,9 @@ type ScrubTarget struct {
 }
 
 // ScrubTargets lists every table that stores captured text, in scrub order.
-// The search tables hold their own copy of the text, so they are targets too.
+// messages_fts and summaries_fts hold their own copy of the text, so they are
+// targets too; messages_fts is gone after the storage upgrade and then has no rows.
+// The other message indexes follow messages.content by trigger.
 func ScrubTargets() []ScrubTarget {
 	return []ScrubTarget{
 		{Table: "conversations", key: "id", Columns: []string{"title", "session_id"}},
@@ -65,6 +67,9 @@ type ScrubCursor struct {
 // ScrubBatch reads the rows after a rowid until it holds maxRows rows or
 // maxBytes of text. One oversized row is still returned, alone.
 func (s *SQLite) ScrubBatch(ctx context.Context, target ScrubTarget, after int64, maxRows, maxBytes int) ([]ScrubRow, error) {
+	if gone, err := targetGone(ctx, s.db, target); err != nil || gone {
+		return nil, err
+	}
 	//nolint:gosec // G202: table and column names come from the fixed ScrubTargets list.
 	query := "SELECT rowid, " + target.key + ", " + strings.Join(target.Columns, ", ") +
 		" FROM " + target.Table + " WHERE rowid > ? ORDER BY rowid LIMIT ?"
@@ -88,6 +93,16 @@ func (s *SQLite) ScrubBatch(ctx context.Context, target ScrubTarget, after int64
 		return nil, fmt.Errorf("store: iterate %s for scrub: %w", target.Table, err)
 	}
 	return batch, nil
+}
+
+// targetGone reports whether the storage upgrade has removed the target. The
+// end-of-turn hook of a running agent can do that at any time.
+func targetGone(ctx context.Context, q querier, target ScrubTarget) (bool, error) {
+	if target.Table != legacyIndex {
+		return false, nil
+	}
+	found, err := hasTable(ctx, q, legacyIndex)
+	return !found, err
 }
 
 func scanScrubRow(rows *sql.Rows, columns int) (ScrubRow, error) {
@@ -114,6 +129,13 @@ func (s *SQLite) ApplyScrubBatch(ctx context.Context, target ScrubTarget, change
 		return fmt.Errorf("store: begin scrub batch: %w", err)
 	}
 	defer rollbackOnErr(tx, &err)
+	gone, err := targetGone(ctx, tx, target)
+	if err != nil {
+		return err
+	}
+	if gone {
+		return ErrScrubConflict
+	}
 	for _, change := range changes {
 		if err = rewriteScrubRow(ctx, tx, target, change); err != nil {
 			return err
@@ -185,6 +207,9 @@ func (s *SQLite) LoadScrubCursor(ctx context.Context, fingerprint string) (curso
 }
 
 func (s *SQLite) checkScrubCursor(ctx context.Context, target ScrubTarget, cursor ScrubCursor) (ScrubCursor, bool, error) {
+	if gone, err := targetGone(ctx, s.db, target); err != nil || gone {
+		return cursor, gone, err // the rows went away with the table, so continue after it
+	}
 	var key string
 	err := s.db.QueryRowContext(ctx, "SELECT "+target.key+" FROM "+target.Table+" WHERE rowid = ?", cursor.RowID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -214,25 +239,43 @@ func (s *SQLite) PrepareScrub(ctx context.Context) error {
 	return nil
 }
 
-// PurgeSearchIndexes merges each full-text index into one segment. An FTS5
-// update only marks old terms as deleted, and a full merge is what drops them.
-// It works in small steps, so captures continue in between. A negative page
-// count starts a full merge and a positive one continues it; a step that
-// changes fewer than two rows had nothing left to do
-// (https://www.sqlite.org/fts5.html#the_merge_command).
+// PurgeSearchIndexes merges each full-text index into one segment, and removes an
+// old index that a storage upgrade has retired. An FTS5 update only marks old terms
+// as deleted, and a full merge is what drops them. The secure-delete option is not
+// a substitute: FTS5 does not support it for contentless-delete tables.
+// The old index is merged first and drained last. If another process retires it in
+// between, it is already clean or still gets drained.
 func (s *SQLite) PurgeSearchIndexes(ctx context.Context) error {
-	for _, statement := range []string{
-		"INSERT INTO messages_fts (messages_fts, rank) VALUES ('merge', ?)",
-		"INSERT INTO summaries_fts (summaries_fts, rank) VALUES ('merge', ?)",
-	} {
-		for pages, done := -mergeStepPages, false; !done; pages = mergeStepPages {
-			var err error
-			if done, err = s.mergeStep(ctx, statement, pages); err != nil {
-				return fmt.Errorf("store: merge search index: %w", err)
-			}
+	for _, index := range []string{legacyIndex, talkIndex, toolIndex, "summaries_fts"} {
+		if err := s.mergeIndex(ctx, index); err != nil {
+			return err
 		}
 	}
-	return nil
+	return s.drainRetiredIndex(ctx, StepLimits{Rows: maxStepRows, Bytes: 1 << 20})
+}
+
+// mergeIndex works in small steps, so captures continue in between. A negative
+// page count starts a full merge and a positive one continues it; a step that
+// changes fewer than two rows had nothing left to do
+// (https://www.sqlite.org/fts5.html#the_merge_command).
+func (s *SQLite) mergeIndex(ctx context.Context, index string) error {
+	statement := "INSERT INTO " + index + " (" + index + ", rank) VALUES ('merge', ?)"
+	for pages := -mergeStepPages; ; pages = mergeStepPages {
+		found, err := hasTable(ctx, s.db, index)
+		if err != nil || !found {
+			return err
+		}
+		done, err := s.mergeStep(ctx, statement, pages)
+		if err != nil {
+			if still, tErr := hasTable(ctx, s.db, index); tErr == nil && !still {
+				return nil
+			}
+			return fmt.Errorf("store: merge search index %s: %w", index, err)
+		}
+		if done {
+			return nil
+		}
+	}
 }
 
 func (s *SQLite) mergeStep(ctx context.Context, statement string, pages int) (done bool, err error) {
@@ -272,6 +315,9 @@ FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&bytes)
 
 // LastRowID returns the highest rowid of a target, to report progress against.
 func (s *SQLite) LastRowID(ctx context.Context, target ScrubTarget) (int64, error) {
+	if gone, err := targetGone(ctx, s.db, target); err != nil || gone {
+		return 0, err
+	}
 	var last int64
 	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(rowid), 0) FROM "+target.Table).Scan(&last)
 	return last, wrapLifecycleError(err, "read last row of "+target.Table)

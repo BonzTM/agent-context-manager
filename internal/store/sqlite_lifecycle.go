@@ -170,8 +170,15 @@ func deleteConversationRows(ctx context.Context, tx *sql.Tx, id string) ([]strin
 	if err != nil {
 		return nil, 0, err
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM messages_fts WHERE conversation_id = ?", id); err != nil {
-		return nil, 0, fmt.Errorf("store: delete message FTS rows: %w", err)
+	// Deleting the messages also removes them from the new indexes by trigger.
+	layout, err := searchLayout(ctx, tx, "main")
+	if err != nil {
+		return nil, 0, err
+	}
+	if layout == LayoutPending {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM messages_fts WHERE conversation_id = ?", id); err != nil {
+			return nil, 0, fmt.Errorf("store: delete message FTS rows: %w", err)
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM summaries_fts WHERE conversation_id = ?", id); err != nil {
 		return nil, 0, fmt.Errorf("store: delete summary FTS rows: %w", err)

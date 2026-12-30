@@ -119,7 +119,7 @@ func (r *rehomer) run(ctx context.Context, options RehomeOptions) (RehomeResult,
 	if err != nil {
 		return result, err
 	}
-	if driftAfter != driftBefore {
+	if driftAfter > driftBefore {
 		return result, fmt.Errorf("%w: target full-text index is incomplete", errRehomeUnverified)
 	}
 	if options.KeepSource {
@@ -143,13 +143,25 @@ func (r *rehomer) removeCopied(ctx context.Context, copied []string, result *Reh
 	return nil
 }
 
-// searchDrift is the number of target rows without a full-text row.
-func (r *rehomer) searchDrift(ctx context.Context) (int64, error) {
-	var drift int64
-	err := r.conn.QueryRowContext(ctx, `SELECT
-  ABS((SELECT COUNT(*) FROM target.messages) - (SELECT COUNT(*) FROM target.messages_fts)) +
-  ABS((SELECT COUNT(*) FROM target.summaries) - (SELECT COUNT(*) FROM target.summaries_fts))`).Scan(&drift)
+// searchDrift is the number of target rows without a full-text row. FTS5 keeps one
+// docsize row for each document, which is much faster to count than the document.
+func (r *rehomer) searchDrift(ctx context.Context) (drift int64, err error) {
+	tx, err := r.conn.BeginTx(ctx, nil) // the layout must not change before the count
 	if err != nil {
+		return 0, fmt.Errorf("store: begin full-text comparison: %w", err)
+	}
+	defer rollbackOnErr(tx, &err)
+	layout, err := searchLayout(ctx, tx, rehomeTarget)
+	if err != nil {
+		return 0, err
+	}
+	index := messageDocs
+	if layout == LayoutPending {
+		index = legacyIndex + "_docsize"
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT
+  ABS((SELECT COUNT(*) FROM target.messages) - (SELECT COUNT(*) FROM target.`+index+`)) +
+  ABS((SELECT COUNT(*) FROM target.summaries) - (SELECT COUNT(*) FROM target.summaries_fts_docsize))`).Scan(&drift); err != nil {
 		return 0, fmt.Errorf("store: compare target full-text rows: %w", err)
 	}
 	return drift, nil
@@ -313,10 +325,17 @@ func deleteSourceRows(ctx context.Context, tx *sql.Tx, ids []string) ([]string, 
 	}
 	// One statement per table for the batch: a full-text delete by conversation
 	// scans the whole table.
-	for _, table := range rehomeDeleteOrder {
+	order, err := sourceDeleteOrder(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, table := range order {
 		where := "conversation_id = ?"
 		if rule, ok := rehomeTables[table]; ok {
 			where = rule.where
+		}
+		if table == messageDocs {
+			where = messageDocsOf
 		}
 		statement := tableSQL("DELETE FROM main.{table} WHERE {where}", table, "", strings.ReplaceAll(where, " = ?", inBatch))
 		if _, err := tx.ExecContext(ctx, statement, string(encoded)); err != nil {
@@ -324,6 +343,15 @@ func deleteSourceRows(ctx context.Context, tx *sql.Tx, ids []string) ([]string, 
 		}
 	}
 	return paths, nil
+}
+
+// sourceDeleteOrder adds the old index while the source still searches it.
+func sourceDeleteOrder(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	layout, err := searchLayout(ctx, tx, rehomeSource)
+	if err != nil || layout == LayoutReady {
+		return rehomeDeleteOrder, err
+	}
+	return append([]string{legacyIndex}, rehomeDeleteOrder...), nil
 }
 
 // LegacyDatabasePath returns the file that releases before the DSN fix opened

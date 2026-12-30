@@ -104,3 +104,41 @@ func TestLoadScrubCursorRejectsStaleState(t *testing.T) {
 		})
 	}
 }
+
+// The end-of-turn hook can retire the old index while a scrub works on it.
+func TestScrubContinuesWhenTheOldIndexIsRetired(t *testing.T) {
+	sq, db := openStore(t, newLegacyDatabase(t))
+	var target ScrubTarget
+	for _, candidate := range ScrubTargets() {
+		if candidate.Table == legacyIndex {
+			target = candidate
+		}
+	}
+	batch, err := sq.ScrubBatch(t.Context(), target, 0, 2, 1<<20)
+	if err != nil || len(batch) != 2 {
+		t.Fatalf("%d rows, %v", len(batch), err)
+	}
+	cursor := ScrubCursor{Fingerprint: "f", Table: target.Table, RowID: batch[1].RowID, Key: batch[1].Key}
+	if err := sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[0], []string{"clean"}}}, cursor); err != nil {
+		t.Fatal(err)
+	}
+	stepUntil(t, sq, PhaseSwitch)
+	if err := sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[1], []string{"clean"}}}, cursor); !errors.Is(err, ErrScrubConflict) {
+		t.Fatalf("err = %v, want conflict", err)
+	}
+	if rest, err := sq.ScrubBatch(t.Context(), target, 0, 10, 1<<20); err != nil || len(rest) != 0 {
+		t.Fatalf("%d rows, %v", len(rest), err)
+	}
+	if last, err := sq.LastRowID(t.Context(), target); err != nil || last != 0 {
+		t.Fatalf("last row = %d, %v", last, err)
+	}
+	if _, ok, err := sq.LoadScrubCursor(t.Context(), "f"); !ok || err != nil {
+		t.Fatalf("position lost: %t, %v", ok, err)
+	}
+	if err := sq.PurgeSearchIndexes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if table, err := retiredTable(t.Context(), db.sql); err != nil || table != "" {
+		t.Fatalf("old text is left in %q, %v", table, err)
+	}
+}

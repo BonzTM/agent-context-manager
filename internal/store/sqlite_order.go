@@ -115,13 +115,13 @@ WHERE conversation_id = ? AND seq > ? AND seq <= ? ORDER BY seq DESC`, conversat
 
 // summarizedSeq returns the highest seq covered by a summary, or 0. The join
 // covers a summary whose recorded range is stale because rows moved while it was
-// being written.
+// being written. The newest leaf is chosen first, so the join runs once.
 func summarizedSeq(ctx context.Context, tx *sql.Tx, conversationID string) (int64, error) {
 	var seq int64
 	err := tx.QueryRowContext(ctx, `
 SELECT MAX(s.latest_seq, COALESCE((SELECT MAX(m.seq) FROM summary_messages sm JOIN messages m ON m.id = sm.message_id
     WHERE sm.summary_id = s.id), 0))
-FROM summaries s WHERE s.conversation_id = ? AND s.depth = 0 ORDER BY s.latest_seq DESC LIMIT 1`, conversationID).Scan(&seq)
+FROM (SELECT id, latest_seq FROM summaries WHERE conversation_id = ? AND depth = 0 ORDER BY latest_seq DESC LIMIT 1) s`, conversationID).Scan(&seq)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("store: load summarized range: %w", err)
 	}

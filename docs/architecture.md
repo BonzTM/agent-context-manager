@@ -43,7 +43,7 @@ hook payload, or finally its role and content for direct imports with neither.
 This makes source-event replay a no-op without collapsing equal text from two
 different hook events. A conversation is keyed by `(agent, session id)` with a
 derived ID, making ingestion idempotent without read-back. Full-text search
-(SQLite FTS5) indexes all message content.
+(SQLite FTS5) indexes all message content; see [Search storage](#search-storage).
 
 ### Summary DAG
 
@@ -263,7 +263,10 @@ same bounded feedback/retry path as processor errors.
 | `messages` | Verbatim message store with origin, subagent, turn, and event time |
 | `message_aliases` | Second source ids of messages that a host reported twice |
 | `transcript_cursors` | How far each host transcript has been read |
-| `messages_fts` | Full-text index over message content |
+| `message_docs` | A stable integer ID for each message, and which index holds it |
+| `messages_fts_talk` | Full-text index over user, assistant and system messages |
+| `messages_fts_tool` | Full-text index over tool messages |
+| `messages_fts` | The former full-text index. It exists only until the storage upgrade |
 | `summaries` | Summary DAG nodes (leaf and condensed) with their provenance |
 | `summary_messages` | Lossless pointers: leaf → source messages |
 | `summary_parents` | DAG edges: condensed → child summaries |
@@ -273,6 +276,67 @@ same bounded feedback/retry path as processor errors.
 
 Schema is managed with embedded, ordered migrations applied automatically when the
 database is opened.
+
+## Search storage
+
+`messages.content` is the only copy of the text of a message.
+
+- **Contentless indexes.** `messages_fts_talk` and `messages_fts_tool` are FTS5 tables
+  with `content=''` and `contentless_delete=1`
+  ([FTS5, section 4.4.2](https://sqlite.org/fts5.html)). They hold terms and positions.
+  Tool output is most of the text but rarely what a prompt asks for, so it has its own
+  index, and a conversation-only search does not read it.
+- **Document IDs.** The indexes refer to `message_docs.docid`. `messages` has a TEXT
+  primary key, and [VACUUM](https://sqlite.org/lang_vacuum.html) "may change the
+  ROWIDs" of such a table.
+- **Triggers.** Triggers on `messages` and `message_docs` index, reindex and unindex the
+  text. This covers cascades, relocated rows, a scrub, and writes of an older acm.
+- **Ranking.** Each index orders by `rank` and applies the limit before a message is
+  loaded. `acm grep` merges both result lists by reciprocal rank, because bm25 values of
+  two indexes are not comparable. Go code builds the snippets.
+- **Payloads.** `messages.raw` keeps the hook payload without the fields that `content`
+  holds verbatim, and names them in `_acm_omitted`. The identity hash is computed from
+  the complete redacted payload first, so a replayed event is still recognized. A field
+  that differs from `content`, for example after redaction, stays. A payload that acm
+  cannot parse stays unchanged.
+
+`summaries_fts` keeps its own copy of the text. Summaries are a small part of a
+database, and a change would add a second migration for little space.
+
+### Storage upgrade
+
+Databases from acm 1.4 and earlier hold message text three times. The migration only
+creates empty tables, so it does not depend on the size of the history. A database
+without messages gets the new layout at once. Otherwise the upgrade runs in steps, each
+in one short transaction that also stores the progress:
+
+| Stage | Work | Searches read |
+|---|---|---|
+| index | add old messages to the new indexes | `messages_fts` |
+| switch | compare the counts, drop `messages_fts`, set its text and terms aside | the new indexes |
+| retire | delete the text and terms of the old index in parts | the new indexes |
+| payload | reduce the stored payloads | the new indexes |
+
+`acm storage upgrade` runs all stages, pauses between steps so that hooks get the lock,
+and continues after an interruption. The hook that ends a turn does one step of at most
+100 messages and skips it when the database is busy. Claude Code, Codex and Antigravity
+have such a hook. The OpenCode plugin has none, so an OpenCode-only project needs the
+command. `acm doctor` reports the state. New messages go to the new indexes in every
+stage, and also to `messages_fts` before the switch.
+
+The file does not shrink by itself; acm reuses the free pages.
+`acm storage upgrade --reclaim` runs VACUUM, which locks the database for its whole
+duration.
+
+**Older versions.** Before the switch, acm 1.4 can use the database, and the triggers
+index its messages. After the switch its capture fails with `no such table:
+messages_fts`. The transaction rolls back, so nothing is damaged, but that message is
+not stored. Update every installed copy of acm before the upgrade.
+
+**Erasing text.** Deleting an index row leaves its terms in the index until a merge, and
+FTS5 does not support `secure-delete` on contentless-delete tables. `acm scrub --apply`
+therefore merges every index completely, removes what is left of the old one, and runs
+VACUUM.
 
 ## Storage and concurrency
 

@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
@@ -234,88 +232,6 @@ WHERE conversation_id = ? AND role <> 'tool' ORDER BY seq DESC LIMIT ?`
 	return ids, nil
 }
 
-// SearchMessages runs an FTS MATCH (default) or a case-insensitive substring
-// scan (SearchSubstr) and returns ranked hits.
-func (s *SQLite) SearchMessages(ctx context.Context, q core.SearchQuery) ([]core.SearchHit, error) {
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if q.Mode == core.SearchSubstr {
-		return s.searchSubstr(ctx, q, limit)
-	}
-	return s.searchFTS(ctx, q, limit)
-}
-
-func (s *SQLite) searchFTS(ctx context.Context, q core.SearchQuery, limit int) ([]core.SearchHit, error) {
-	expr := ftsMatchExpr(q.Text, q.Any)
-	if expr == "" {
-		return nil, nil
-	}
-	query := `
-SELECT ` + prefixedMessageColumns() + `,
-       snippet(messages_fts, 0, '[', ']', '…', 12) AS snip,
-       bm25(messages_fts) AS score
-FROM messages_fts
-JOIN messages m ON m.id = messages_fts.message_id
-WHERE messages_fts MATCH ?`
-	args := []any{expr}
-	if q.ConversationID != "" {
-		query += " AND m.conversation_id = ?"
-		args = append(args, q.ConversationID)
-	}
-	query += " ORDER BY score ASC LIMIT ?"
-	args = append(args, limit)
-	return s.queryHits(ctx, query, args, true)
-}
-
-func (s *SQLite) searchSubstr(ctx context.Context, q core.SearchQuery, limit int) ([]core.SearchHit, error) {
-	if q.Text == "" {
-		return nil, nil
-	}
-	query := `
-SELECT ` + prefixedMessageColumns() + `,
-       '' AS snip, 0.0 AS score
-FROM messages m
-WHERE instr(lower(m.content), lower(?)) > 0`
-	args := []any{q.Text}
-	if q.ConversationID != "" {
-		query += " AND m.conversation_id = ?"
-		args = append(args, q.ConversationID)
-	}
-	query += " ORDER BY m.conversation_id, m.seq LIMIT ?"
-	args = append(args, limit)
-	return s.queryHits(ctx, query, args, false)
-}
-
-func (s *SQLite) queryHits(ctx context.Context, query string, args []any, withSnippet bool) ([]core.SearchHit, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: search: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []core.SearchHit
-	for rows.Next() {
-		var (
-			snip  string
-			score float64
-		)
-		m, sErr := scanMessage(rows, &snip, &score)
-		if sErr != nil {
-			return nil, fmt.Errorf("store: scan hit: %w", sErr)
-		}
-		if !withSnippet || snip == "" {
-			snip = truncate(m.Content, 200)
-		}
-		out = append(out, core.SearchHit{Message: m, Snippet: snip, Score: score})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate hits: %w", err)
-	}
-	return out, nil
-}
-
 // Stats reports aggregate counts.
 func (s *SQLite) Stats(ctx context.Context) (core.Stats, error) {
 	var st core.Stats
@@ -374,36 +290,6 @@ func scanConversation(sc rowScanner) (core.Conversation, error) {
 	c.CreatedAt = created
 	c.UpdatedAt = updated
 	return c, nil
-}
-
-// ftsMatchExpr turns free user text into a safe FTS5 MATCH expression: each
-// alphanumeric token is double-quoted (so punctuation can't inject syntax) and
-// the tokens are joined with AND (space) or, when any is true, OR. Returns ""
-// when there is nothing to match.
-func ftsMatchExpr(text string, any bool) string {
-	fields := strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-	if len(fields) == 0 {
-		return ""
-	}
-	quoted := make([]string, 0, len(fields))
-	for _, f := range fields {
-		quoted = append(quoted, `"`+f+`"`)
-	}
-	sep := " "
-	if any {
-		sep = " OR "
-	}
-	return strings.Join(quoted, sep)
-}
-
-func truncate(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }
 
 func fmtTime(t time.Time) string {

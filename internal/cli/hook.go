@@ -53,7 +53,9 @@ func newHookCmd(a *app) *cobra.Command {
 			"After capturing a turn-ending event, the conversation is opportunistically\n" +
 			"compacted (deterministic summarizer, default budget) when it exceeds the soft\n" +
 			"token threshold, so the summary DAG builds as you work with no manual step.\n" +
-			"Disable with --no-compact; run 'acm compact' for tuned or LLM summarization.",
+			"Disable with --no-compact; run 'acm compact' for tuned or LLM summarization.\n" +
+			"A turn-ending event also advances an open storage upgrade by one small step;\n" +
+			"see 'acm storage upgrade'.",
 		Example: `  echo '{"session_id":"s","prompt":"hi"}' | acm hook --agent claude-code --event UserPromptSubmit
   echo '{"session_id":"s","tool_name":"Bash","tool_response":{}}' | acm hook --agent codex --event PostToolUse`,
 		Args: cobra.MaximumNArgs(1),
@@ -155,6 +157,9 @@ func (options *hookOptions) persistCapture(ctx context.Context, a *app, sq *stor
 		return err
 	}
 	turnEnded := options.event == agents.EventStop || options.event == agents.EventTurnComplete
+	if turnEnded {
+		a.advanceStorageUpgrade(ctx, sq)
+	}
 	if options.noCompact || !turnEnded || conversationID == "" {
 		return nil
 	}

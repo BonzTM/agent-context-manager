@@ -249,7 +249,6 @@ func assertSeededEverywhere(t *testing.T, dbPath string) {
 		"SELECT id FROM messages WHERE raw LIKE '%' || ? || '%'",
 		"SELECT id FROM summaries WHERE content LIKE '%' || ? || '%'",
 		"SELECT id FROM large_files WHERE exploration_summary LIKE '%' || ? || '%'",
-		"SELECT message_id FROM messages_fts WHERE content LIKE '%' || ? || '%'",
 		"SELECT summary_id FROM summaries_fts WHERE content LIKE '%' || ? || '%'",
 	} {
 		if len(queryStrings(t, dbPath, query, scrubMarker)) == 0 {
@@ -277,7 +276,7 @@ func TestScrubDryRunReportsOnlyCountsAndChangesNothing(t *testing.T) {
 		t.Fatal("dry run printed a value")
 	}
 	for _, want := range []string{
-		"conversations: scanned=1 matched=1", "messages: scanned=3 matched=2", "messages_fts: scanned=3 matched=2",
+		"conversations: scanned=1 matched=1", "messages: scanned=3 matched=2", "messages_fts: scanned=0 matched=0",
 		"offloaded files: scanned=1 matched=1", "credential=", "private-key=", "mode=dry-run", "No backup is made",
 	} {
 		if !strings.Contains(output, want) {
@@ -290,9 +289,17 @@ func TestScrubDryRunReportsOnlyCountsAndChangesNothing(t *testing.T) {
 }
 
 func TestScrubApplyRemovesSecretBytesAndKeepsIdentity(t *testing.T) {
+	for _, state := range storageStates() {
+		t.Run(state.name, func(t *testing.T) { checkScrubApply(t, state) })
+	}
+}
+
+func checkScrubApply(t *testing.T, state storageState) {
+	t.Helper()
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "acm.db")
 	payload := seedDirtyDatabase(t, root)
+	state.apply(t, dbPath)
 	const identity = "SELECT id || identity_hash || seq FROM messages ORDER BY id"
 	before := queryStrings(t, dbPath, identity)
 	// An open second connection keeps the WAL file on disk after the scrub.
@@ -331,17 +338,20 @@ func TestScrubApplyRemovesSecretBytesAndKeepsIdentity(t *testing.T) {
 }
 
 func TestScrubApplyErasesTextOfDeletedConversations(t *testing.T) {
-	root := t.TempDir()
-	dbPath := filepath.Join(root, "acm.db")
-	seedDirtyDatabase(t, root)
-	db := holdDatabaseOpen(t, dbPath)
-	for _, statement := range []string{"DELETE FROM messages_fts", "DELETE FROM summaries_fts", "DELETE FROM conversations"} {
-		if _, err := db.SQL().ExecContext(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
+	for _, state := range storageStates() {
+		t.Run(state.name, func(t *testing.T) {
+			root := t.TempDir()
+			dbPath := filepath.Join(root, "acm.db")
+			seedDirtyDatabase(t, root)
+			state.apply(t, dbPath)
+			output := runACM(t, dbPath, "", "prune", "--older-than", "1ns", "--force", "--apply", "--backup", filepath.Join(t.TempDir(), "b.db"))
+			if !strings.Contains(output, "deleted=1") {
+				t.Fatalf("prune = %q", output)
+			}
+			runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
+			assertNoSecretBytes(t, root)
+		})
 	}
-	runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
-	assertNoSecretBytes(t, root)
 }
 
 func TestScrubBackupIsExplicitAndOldBackupsAreReported(t *testing.T) {
@@ -478,11 +488,11 @@ func TestScrubApplyRefusesWhileAnAgentIsActive(t *testing.T) {
 func TestScrubReportsLongLockAndFullDisk(t *testing.T) {
 	var out bytes.Buffer
 	s := &scrubber{out: &out}
-	s.reportLock(hookBusyWait - 1)
+	reportVacuumLock(s.out, hookBusyWait-1)
 	if strings.Contains(out.String(), "WARNING") {
 		t.Fatalf("short lock warned: %q", out.String())
 	}
-	s.reportLock(hookBusyWait)
+	reportVacuumLock(s.out, hookBusyWait)
 	if !strings.Contains(out.String(), "WARNING") {
 		t.Fatalf("long lock did not warn: %q", out.String())
 	}

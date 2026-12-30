@@ -205,7 +205,7 @@ WHERE instr(lower(s.content), lower(?)) > 0`
 		}
 		query = "SELECT " + prefixedSummaryColumns("s") + `,
        snippet(summaries_fts, 0, '[', ']', '…', 12) AS snip,
-       bm25(summaries_fts) AS score,
+       rank AS score,
        EXISTS (SELECT 1 FROM context_items ci WHERE ci.item_type = 'summary' AND ci.ref_id = s.id) AS active
 FROM summaries_fts
 JOIN summaries s ON s.id = summaries_fts.summary_id
@@ -215,7 +215,8 @@ WHERE summaries_fts MATCH ?`
 			query += " AND s.conversation_id = ?"
 			args = append(args, q.ConversationID)
 		}
-		query += " ORDER BY score ASC LIMIT ?"
+		// Ordering by rank alone lets FTS5 sort before the join and the snippet run.
+		query += " ORDER BY rank LIMIT ?"
 	}
 	args = append(args, limit)
 

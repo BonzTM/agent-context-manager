@@ -114,9 +114,20 @@ type SearchQuery struct {
 	// Any ORs the query terms instead of ANDing them. Use it for broad recall
 	// (matching any salient word of a prompt); leave false for precise grep.
 	Any bool
+	// TalkOnly searches what people and models said and leaves out tool rows.
+	TalkOnly bool
 }
 
-// SearchHit is one ranked search result.
+// TermStats says how common terms are among the searchable messages.
+type TermStats struct {
+	// Documents is the number of messages that Frequency refers to.
+	Documents int64
+	// Frequency maps each requested term to the number of messages that hold it.
+	Frequency map[string]int64
+}
+
+// SearchHit is one ranked search result. A lower Score is better. Message.Raw is
+// empty; load the message by ID to read it.
 type SearchHit struct {
 	Message Message
 	Snippet string

@@ -46,7 +46,7 @@ func (d *DB) MigrateUp(ctx context.Context) error {
 	if err := d.applyMigrations(ctx); err != nil {
 		return fmt.Errorf("store: apply migrations: %w", err)
 	}
-	return nil
+	return d.adoptLayout(ctx)
 }
 
 // applyMigrations retries because goose reads the schema version before it takes

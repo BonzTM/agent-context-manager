@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -43,8 +44,10 @@ var rehomeTables = map[string]rehomeTable{
 const inBatch = " IN (SELECT value FROM json_each(?))"
 
 // rehomeDeleteOrder names every table, with dependent rows before their owners.
+// Deleting from message_docs also clears the message indexes by trigger. The old
+// index messages_fts is handled apart, because it exists only before the upgrade.
 var rehomeDeleteOrder = []string{
-	"messages_fts", "summaries_fts", "summary_messages", "summary_parents", "summary_expansions",
+	"summaries_fts", "message_docs", "summary_messages", "summary_parents", "summary_expansions",
 	"large_files", "context_items", "conversation_pins", "message_aliases", "transcript_cursors",
 	"messages", "summaries", "conversations",
 }
@@ -52,9 +55,20 @@ var rehomeDeleteOrder = []string{
 // rehomeSearchTables are rebuilt from their base table, so their columns are
 // fixed here and a changed layout is refused.
 var rehomeSearchTables = map[string]string{
-	"messages_fts":  "content,message_id,conversation_id,role",
-	"summaries_fts": "content,summary_id,conversation_id,depth",
+	"messages_fts_talk": "content",
+	"messages_fts_tool": "content",
+	"summaries_fts":     "content,summary_id,conversation_id,depth",
 }
+
+// legacyIndexColumns are the columns of the old message index. It exists only until
+// the storage upgrade has removed it, so each database can have it or not.
+const legacyIndexColumns = "content,message_id,conversation_id,role"
+
+// messageDocs numbers the messages of one database for its indexes. Triggers fill
+// it in the target, so its rows are never copied.
+const messageDocs = "message_docs"
+
+const messageDocsOf = "message_id IN (SELECT id FROM main.messages WHERE conversation_id = ?)"
 
 // rehomeLocalTables describe a database rather than its conversations.
 var rehomeLocalTables = []string{"meta", "goose_db_version"}
@@ -95,7 +109,20 @@ func loadRehomeColumns(ctx context.Context, db rowQuerier) (map[string]string, e
 			return nil, fmt.Errorf("store: relocation does not know the columns of %s: %s", table, got)
 		}
 	}
-	return columns, nil
+	return columns, checkLegacyIndex(ctx, db)
+}
+
+func checkLegacyIndex(ctx context.Context, db rowQuerier) error {
+	for _, schema := range []string{rehomeSource, rehomeTarget} {
+		list, err := storedColumns(ctx, db, schema, legacyIndex)
+		if err != nil {
+			return err
+		}
+		if got := strings.Join(list, ","); got != "" && got != legacyIndexColumns {
+			return fmt.Errorf("store: relocation does not know the columns of %s: %s", legacyIndex, got)
+		}
+	}
+	return nil
 }
 
 func matchingColumns(ctx context.Context, db rowQuerier, table string) ([]string, error) {
@@ -127,16 +154,20 @@ func checkRehomeTables(ctx context.Context, db rowQuerier, schema string) error 
 	}
 	for _, table := range tables {
 		_, owned := rehomeTables[table]
-		if !owned && !isSearchTable(table) && !slices.Contains(rehomeLocalTables, table) {
+		if !owned && table != messageDocs && !isSearchTable(table) && !slices.Contains(rehomeLocalTables, table) {
 			return fmt.Errorf("store: relocation has no rule for table %s; update acm", table)
 		}
 	}
 	return nil
 }
 
-// isSearchTable matches the FTS5 tables and their shadow tables.
+// isSearchTable matches the FTS5 tables, their shadow tables, and what is left of a
+// retired index.
 func isSearchTable(table string) bool {
-	for name := range rehomeSearchTables {
+	if table == retiredText || table == retiredTerms {
+		return true
+	}
+	for _, name := range append(slices.Collect(maps.Keys(rehomeSearchTables)), legacyIndex) {
 		if table == name {
 			return true
 		}
