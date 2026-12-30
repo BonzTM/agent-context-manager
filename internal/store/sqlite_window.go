@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
@@ -17,25 +18,102 @@ func messageBodyColumns() string {
 }
 
 // WindowEntries returns the persisted active window followed by every message
-// stored after it, as metadata only.
-func (s *SQLite) WindowEntries(ctx context.Context, conversationID string) ([]core.WindowEntry, error) {
-	entries, err := s.persistedEntries(ctx, conversationID)
+// stored after it, as metadata only. Both parts come from one read transaction: a
+// capture that renumbers rows in between would otherwise make a message appear
+// twice. A stored window that is damaged in that way is returned repaired, with
+// its last entry marked as not persisted so that the next pass writes it back.
+func (s *SQLite) WindowEntries(ctx context.Context, conversationID string) (entries []core.WindowEntry, err error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("store: begin window read: %w", err)
+	}
+	defer rollbackOnErr(tx, &err)
+	stored, err := persistedEntries(ctx, tx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	entries, err = repairEntries(ctx, tx, stored)
 	if err != nil {
 		return nil, err
 	}
 	var lastSeq int64
 	for i := range entries {
-		entries[i].Persisted = true
+		entries[i].Persisted = i < len(entries)-1 || len(entries) == len(stored)
 		lastSeq = max(lastSeq, entries[i].LatestSeq)
 	}
-	tail, err := s.entriesAfter(ctx, conversationID, lastSeq)
+	tail, err := entriesAfter(ctx, tx, conversationID, lastSeq)
 	if err != nil {
 		return nil, err
 	}
 	return append(entries, tail...), nil
 }
 
-func (s *SQLite) persistedEntries(ctx context.Context, conversationID string) ([]core.WindowEntry, error) {
+// repairEntries drops entries that repeat an earlier one and messages that a
+// summary in the window already covers.
+func repairEntries(ctx context.Context, tx *sql.Tx, stored []core.WindowEntry) ([]core.WindowEntry, error) {
+	seen := make(map[string]bool, len(stored))
+	entries := make([]core.WindowEntry, 0, len(stored))
+	for _, entry := range stored {
+		if !seen[entry.RefID] {
+			seen[entry.RefID] = true
+			entries = append(entries, entry)
+		}
+	}
+	covered, err := coveredMessages(ctx, tx, spanningSummaries(entries))
+	if err != nil || len(covered) == 0 {
+		return entries, err
+	}
+	return slices.DeleteFunc(entries, func(entry core.WindowEntry) bool { return covered[entry.RefID] }), nil
+}
+
+// spanningSummaries returns the summaries whose range holds a raw message of the
+// window. That is rare, so a healthy window costs no further query.
+func spanningSummaries(entries []core.WindowEntry) []string {
+	var ids []string
+	for _, root := range entries {
+		if root.Type == core.ContextSummary && slices.ContainsFunc(entries, func(entry core.WindowEntry) bool {
+			return entry.Type == core.ContextMessage && entry.EarliestSeq >= root.EarliestSeq && entry.EarliestSeq <= root.LatestSeq
+		}) {
+			ids = append(ids, root.RefID)
+		}
+	}
+	return ids
+}
+
+func coveredMessages(ctx context.Context, tx *sql.Tx, summaryIDs []string) (map[string]bool, error) {
+	if len(summaryIDs) == 0 {
+		return nil, nil
+	}
+	encoded, err := jsonIDs(summaryIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `
+WITH RECURSIVE tree(id) AS (
+    SELECT value FROM json_each(?)
+    UNION
+    SELECT sp.child_id FROM summary_parents sp JOIN tree t ON sp.parent_id = t.id
+)
+SELECT sm.message_id FROM summary_messages sm JOIN tree t ON sm.summary_id = t.id`, encoded)
+	if err != nil {
+		return nil, fmt.Errorf("store: list covered messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	covered := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan covered message: %w", err)
+		}
+		covered[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate covered messages: %w", err)
+	}
+	return covered, nil
+}
+
+func persistedEntries(ctx context.Context, tx *sql.Tx, conversationID string) ([]core.WindowEntry, error) {
 	const query = `
 SELECT ci.item_type, ci.ref_id, COALESCE(m.role, ''),
        COALESCE(m.token_count, s.token_count), COALESCE(m.seq, s.earliest_seq),
@@ -45,18 +123,18 @@ LEFT JOIN messages m ON ci.item_type = 'message' AND m.id = ci.ref_id
 LEFT JOIN summaries s ON ci.item_type = 'summary' AND s.id = ci.ref_id
 WHERE ci.conversation_id = ?
 ORDER BY ci.ordinal`
-	rows, err := s.db.QueryContext(ctx, query, conversationID)
+	rows, err := tx.QueryContext(ctx, query, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list window entries: %w", err)
 	}
 	return scanWindowEntries(rows)
 }
 
-func (s *SQLite) entriesAfter(ctx context.Context, conversationID string, afterSeq int64) ([]core.WindowEntry, error) {
+func entriesAfter(ctx context.Context, tx *sql.Tx, conversationID string, afterSeq int64) ([]core.WindowEntry, error) {
 	const query = `
 SELECT 'message', id, role, token_count, seq, seq, 0
 FROM messages WHERE conversation_id = ? AND seq > ? ORDER BY seq`
-	rows, err := s.db.QueryContext(ctx, query, conversationID, afterSeq)
+	rows, err := tx.QueryContext(ctx, query, conversationID, afterSeq)
 	if err != nil {
 		return nil, fmt.Errorf("store: list new window entries: %w", err)
 	}

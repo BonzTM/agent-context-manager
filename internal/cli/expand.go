@@ -147,7 +147,8 @@ func (options *expandQueryOptions) run(cmd *cobra.Command, a *app, summaryID, qu
 	}
 	answer, err := synthesizeAnswer(ctx, options.summarizer, query, msgs, options.maxTokens)
 	if err != nil {
-		a.logger.Warn("synthesis unavailable; falling back to filtered output", "error", err)
+		reason, _ := a.policy.RedactText(err.Error())
+		a.logger.Warn("synthesis unavailable; falling back to filtered output", "error", reason)
 		return printMessages(out, msgs, options.asJSON)
 	}
 	fmt.Fprintln(out, answer)

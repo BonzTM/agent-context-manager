@@ -2,7 +2,6 @@ package summarize
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +36,7 @@ func ExecJSONLines(ctx context.Context, argv []string, stdin string, timeout tim
 	if err != nil {
 		return fmt.Errorf("summarize: open %s stdout: %w", argv[0], err)
 	}
-	stderr := &boundedBuffer{limit: maxLineBytes}
+	stderr := &tailBuffer{}
 	command.Stderr = stderr
 	if err := command.Start(); err != nil {
 		return fmt.Errorf("summarize: start %s: %w", argv[0], err)
@@ -47,7 +46,7 @@ func ExecJSONLines(ctx context.Context, argv []string, stdin string, timeout tim
 		cancel()
 	}
 	waitErr := command.Wait()
-	return streamRunError(callCtx, argv[0], scanErr, waitErr, stderr.String())
+	return streamRunError(callCtx, argv[0], scanErr, waitErr, stderr, stdin)
 }
 
 func validateStreamRequest(argv []string, timeout time.Duration, maxEvents, maxLineBytes int, handler EventHandler) error {
@@ -84,7 +83,7 @@ func scannerError(scanner *bufio.Scanner) error {
 	return nil
 }
 
-func streamRunError(ctx context.Context, binary string, scanErr, waitErr error, stderr string) error {
+func streamRunError(ctx context.Context, binary string, scanErr, waitErr error, stderr *tailBuffer, prompt string) error {
 	if scanErr != nil {
 		return scanErr
 	}
@@ -92,23 +91,7 @@ func streamRunError(ctx context.Context, binary string, scanErr, waitErr error, 
 		return fmt.Errorf("summarize: exec %s: %w", binary, ctx.Err())
 	}
 	if waitErr != nil {
-		return fmt.Errorf("summarize: exec %s: %w: %s", binary, waitErr, strings.TrimSpace(stderr))
+		return exitError(binary, waitErr, stderr, prompt)
 	}
 	return nil
 }
-
-type boundedBuffer struct {
-	buffer bytes.Buffer
-	limit  int
-}
-
-func (buffer *boundedBuffer) Write(content []byte) (int, error) {
-	written := len(content)
-	remaining := buffer.limit - buffer.buffer.Len()
-	if remaining > 0 {
-		_, _ = buffer.buffer.Write(content[:min(remaining, len(content))])
-	}
-	return written, nil
-}
-
-func (buffer *boundedBuffer) String() string { return buffer.buffer.String() }

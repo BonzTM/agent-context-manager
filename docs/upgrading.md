@@ -240,8 +240,8 @@ each_db prune --older-than 4320h --apply
 each_db storage upgrade --reclaim               # returns the freed space
 ```
 
-Protect a conversation with `acm pin <conversation-id>`. Use `--require-expanded` for
-the earlier rule. Each apply writes a full `pre-prune-*.db` to `.acm/backups`.
+Protect a conversation with `acm pin <conversation-id>`. Use `--require-expanded` to
+keep also every conversation with a never-expanded summary. Each apply writes a full `pre-prune-*.db` to `.acm/backups`.
 
 ## 10. Upgrade the summaries (optional)
 

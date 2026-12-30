@@ -119,11 +119,18 @@ func (s *SQLite) ListConversationSummaries(ctx context.Context, conversationID s
 	return scanSummaries(rows)
 }
 
+// PruneGuard is what must still hold for a conversation when it is deleted.
+type PruneGuard struct {
+	InactiveBefore time.Time
+	// IgnoreExpansions deletes also when a summary was expanded since then.
+	IgnoreExpansions bool
+}
+
 // DeleteConversations removes a bounded batch atomically and returns offload
 // paths for post-commit filesystem cleanup. A conversation that has been pinned,
-// or has received a message at or after inactiveBefore, is left alone: the plan
-// and the backup were made before that change.
-func (s *SQLite) DeleteConversations(ctx context.Context, ids []string, inactiveBefore time.Time) (result core.DeleteConversationsResult, err error) {
+// or used at or after guard.InactiveBefore, is left alone: the plan and the backup
+// were made before that change.
+func (s *SQLite) DeleteConversations(ctx context.Context, ids []string, guard PruneGuard) (result core.DeleteConversationsResult, err error) {
 	if len(ids) == 0 || len(ids) > maxLifecycleBatch {
 		return result, fmt.Errorf("store: delete batch must contain 1..%d conversations", maxLifecycleBatch)
 	}
@@ -133,7 +140,7 @@ func (s *SQLite) DeleteConversations(ctx context.Context, ids []string, inactive
 	}
 	defer rollbackOnErr(tx, &err)
 	for _, id := range ids {
-		eligible, eErr := stillInactive(ctx, tx, id, inactiveBefore)
+		eligible, eErr := stillInactive(ctx, tx, id, guard)
 		if eErr != nil {
 			return result, eErr
 		}
@@ -153,12 +160,14 @@ func (s *SQLite) DeleteConversations(ctx context.Context, ids []string, inactive
 	return result, nil
 }
 
-func stillInactive(ctx context.Context, tx *sql.Tx, id string, before time.Time) (bool, error) {
+func stillInactive(ctx context.Context, tx *sql.Tx, id string, guard PruneGuard) (bool, error) {
 	var eligible bool
 	err := tx.QueryRowContext(ctx, `
-SELECT EXISTS (SELECT 1 FROM conversations c WHERE c.id = ? AND c.updated_at < ?
-    AND NOT EXISTS (SELECT 1 FROM conversation_pins p WHERE p.conversation_id = c.id))`,
-		id, fmtTime(before)).Scan(&eligible)
+SELECT EXISTS (SELECT 1 FROM conversations c WHERE c.id = ?1 AND c.updated_at < ?2
+    AND NOT EXISTS (SELECT 1 FROM conversation_pins p WHERE p.conversation_id = c.id)
+    AND (?3 OR NOT EXISTS (SELECT 1 FROM summary_expansions e JOIN summaries s ON s.id = e.summary_id
+        WHERE s.conversation_id = c.id AND e.expanded_at >= ?2)))`,
+		id, fmtTime(guard.InactiveBefore), guard.IgnoreExpansions).Scan(&eligible)
 	if err != nil {
 		return false, fmt.Errorf("store: recheck prune eligibility: %w", err)
 	}

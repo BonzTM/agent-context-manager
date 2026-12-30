@@ -102,7 +102,14 @@ func runCompact(cmd *cobra.Command, a *app, cfg engine.Config, options compactOp
 			return err
 		}
 	}
-	return compactConversations(cmd, comp, summarizer.Provenance(), ids)
+	if err := compactConversations(cmd, comp, summarizer.Provenance(), ids); err != nil {
+		return err
+	}
+	if model, ok := summarizer.(interface{ Suspended() bool }); ok && model.Suspended() {
+		fmt.Fprintf(cmd.OutOrStdout(), "warning: the %s summarizer failed several times in a row and was not called again; the other summaries are deterministic\n",
+			summarizer.Provenance().Summarizer)
+	}
+	return nil
 }
 
 func (options compactOptions) upgradeLimit(provenance core.SummaryProvenance) int {
