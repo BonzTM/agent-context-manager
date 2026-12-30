@@ -1,0 +1,7 @@
+{
+  "enforce": false,
+  "prompt_budget_chars": 2500,
+  "max_live_duplicates": 0,
+  "max_repeats": 0,
+  "max_false_injection_rate": 0.05
+}

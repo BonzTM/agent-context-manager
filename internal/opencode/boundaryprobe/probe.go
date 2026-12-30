@@ -25,6 +25,7 @@ import (
 	_ "github.com/bonztm/agent-context-manager/internal/install"
 	_ "github.com/bonztm/agent-context-manager/internal/llmmap"
 	_ "github.com/bonztm/agent-context-manager/internal/privacy"
+	_ "github.com/bonztm/agent-context-manager/internal/recalleval"
 	_ "github.com/bonztm/agent-context-manager/internal/store"
 	_ "github.com/bonztm/agent-context-manager/internal/summarize"
 	_ "github.com/bonztm/agent-context-manager/internal/testutil"

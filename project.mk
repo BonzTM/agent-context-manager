@@ -11,3 +11,8 @@ cross-build: $(addprefix cross-,$(CROSS_TARGETS)) ## Vet and compile acm for eve
 $(addprefix cross-,$(CROSS_TARGETS)): cross-%:
 	GOOS=$(firstword $(subst /, ,$*)) GOARCH=$(lastword $(subst /, ,$*)) CGO_ENABLED=0 go vet ./...
 	GOOS=$(firstword $(subst /, ,$*)) GOARCH=$(lastword $(subst /, ,$*)) CGO_ENABLED=0 go build -o /dev/null ./cmd/$(APP)
+
+# RECALL_ARGS: -detail, -heldout, -acm=<absolute path>, -record=<build name>.
+.PHONY: recall-eval
+recall-eval: ## Grade automatic recall; see docs/recall-evaluation.md.
+	go test ./internal/recalleval -run '^TestRecallEvaluation$$' -count=1 -v -args $(RECALL_ARGS)
