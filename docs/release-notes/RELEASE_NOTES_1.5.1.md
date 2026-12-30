@@ -8,7 +8,8 @@ you do not need to install the hooks again.
 `acm backfill` of 1.3 and 1.4 appended recovered answers after the whole
 conversation. In such a conversation, 1.5.0 placed all newly recovered text behind
 those answers, and stored some of them twice. A backfill now sorts all messages that no
-summary covers by time, and matches an old answer by its text.
+summary covers by time, and matches an old answer
+by its text if no transcript names its ID. Equal answers of two turns both stay.
 
 Text that belongs to a summarized part still goes directly after that part, because
 summaries record ranges.

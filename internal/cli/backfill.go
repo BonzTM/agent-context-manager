@@ -170,7 +170,7 @@ func backfillConversation(ctx context.Context, service *core.Service, sq *store.
 	}
 	ingested, err := service.Ingest(ctx, core.IngestRequest{
 		Agent: conversation.Agent, SessionID: conversation.SessionID,
-		Messages: scan.candidates, OriginHints: scan.hints, DryRun: !apply, Reorder: true,
+		Messages: scan.candidates, OriginHints: scan.hints, DryRun: !apply, Reorder: true, MatchImported: scan.unavailable == 0,
 	})
 	result.Missing = ingested.Appended
 	result.Failed = ingested.Failed

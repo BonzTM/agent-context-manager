@@ -16,8 +16,8 @@ See [docs/release-notes/RELEASE_NOTES_1.5.1.md](docs/release-notes/RELEASE_NOTES
 - `acm backfill` puts recovered text in its place in conversations that an earlier
   backfill had extended. That version appended answers after the whole conversation,
   and 1.5.0 then placed all recovered text behind them.
-- `acm backfill` recognizes an answer that an earlier backfill stored without its
-  time, and does not store it a second time.
+- `acm backfill` recognizes an answer that an earlier backfill stored under an ID that
+  the transcripts do not contain, and does not store it a second time.
 
 ### Security
 
