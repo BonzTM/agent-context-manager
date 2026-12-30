@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-30
+
+See [docs/release-notes/RELEASE_NOTES_1.5.1.md](docs/release-notes/RELEASE_NOTES_1.5.1.md) for the release notes.
+
+### Fixed
+
+- `acm backfill` puts recovered text in its place in conversations that an earlier
+  backfill had extended. That version appended answers after the whole conversation,
+  and 1.5.0 then placed all recovered text behind them.
+- `acm backfill` recognizes an answer that an earlier backfill stored without its
+  time, and does not store it a second time.
+
+### Security
+
+- Summaries and descriptions of offloaded files are redacted after they are built. A
+  summary can join a name and a value that stand apart in a message. Run
+  `acm scrub --apply` after `acm compact --upgrade` if you ran that with 1.5.0.
+
 ## [1.5.0] - 2026-12-29
 
 Secret redaction inside escaped JSON, one database per repository, recovery after a
@@ -448,7 +466,8 @@ budget, and recoverable on demand through the agent's own shell tool.
 
 See [docs/release-notes/RELEASE_NOTES_1.0.0.md](docs/release-notes/RELEASE_NOTES_1.0.0.md) for the full release notes.
 
-[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.5.1
 [1.5.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.5.0
 [1.4.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.4.0
 [1.3.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.3.0

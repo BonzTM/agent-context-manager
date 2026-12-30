@@ -74,12 +74,59 @@ func placeNewRows(ctx context.Context, tx *sql.Tx, conversationID string, tail o
 	if err != nil {
 		return err
 	}
+	updatePositions(out, moved)
+	return releaseWindow(ctx, tx, conversationID, moved)
+}
+
+// sortByTime puts all rows after the summarized history in time order and updates
+// out with their final positions. Rows of the same time keep their order.
+func sortByTime(ctx context.Context, tx *sql.Tx, conversationID string, out []core.AppendOutcome) error {
+	floor, err := summarizedSeq(ctx, tx, conversationID)
+	if err != nil {
+		return err
+	}
+	rows, err := orderedRows(ctx, tx, conversationID, floor)
+	if err != nil {
+		return err
+	}
+	if slices.IsSortedFunc(rows, compareTime) {
+		return nil
+	}
+	slices.SortStableFunc(rows, compareTime)
+	moved, err := renumberRows(ctx, tx, rows)
+	if err != nil {
+		return err
+	}
+	updatePositions(out, moved)
+	return releaseWindow(ctx, tx, conversationID, moved)
+}
+
+func orderedRows(ctx context.Context, tx *sql.Tx, conversationID string, after int64) ([]orderRow, error) {
+	rows, err := tx.QueryContext(ctx, selectOrder+" WHERE m.conversation_id = ? AND m.seq > ? ORDER BY m.seq", conversationID, after)
+	if err != nil {
+		return nil, fmt.Errorf("store: list messages to sort: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []orderRow
+	for rows.Next() {
+		row, sErr := scanOrderRow(rows)
+		if sErr != nil {
+			return nil, fmt.Errorf("store: scan message order: %w", sErr)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate message order: %w", err)
+	}
+	return out, nil
+}
+
+func updatePositions(out []core.AppendOutcome, moved map[string]int64) {
 	for i := range out {
 		if seq, ok := moved[out[i].Message.ID]; ok {
 			out[i].Message.Seq = seq
 		}
 	}
-	return releaseWindow(ctx, tx, conversationID, moved)
 }
 
 func compareTime(a, b orderRow) int { return a.at.Compare(b.at) }

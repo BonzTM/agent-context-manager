@@ -53,7 +53,7 @@ func setup(t *testing.T, cfg engine.Config) (*engine.Compactor, *store.SQLite, c
 	if err != nil {
 		t.Fatalf("ensure conversation: %v", err)
 	}
-	comp := engine.New(sq, summarize.Deterministic{}, tokens.Heuristic{}, clock, cfg, t.TempDir(), nil)
+	comp := engine.New(sq, summarize.Deterministic{}, tokens.Heuristic{}, clock, cfg, t.TempDir(), nil, nil)
 	return comp, sq, conv
 }
 

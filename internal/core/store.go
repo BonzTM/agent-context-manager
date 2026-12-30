@@ -90,6 +90,10 @@ type BatchInput struct {
 	OriginHints    []OriginHint
 	Cursor         *TranscriptCursor
 	DryRun         bool // report the outcome, then roll back
+	// Reorder sorts all unsummarized rows by time, and matches stored answers that
+	// have no host time by their text. Only a backfill needs it: older versions
+	// appended recovered answers after the whole conversation.
+	Reorder bool
 }
 
 // AppendOutcome is the stored row for one input and whether it was new.

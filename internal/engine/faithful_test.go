@@ -20,7 +20,7 @@ import (
 
 // engineOver builds a second engine over an existing store.
 func engineOver(sq *store.SQLite, summarizer core.Summarizer, cfg engine.Config, filesDir string) *engine.Compactor {
-	return engine.New(sq, summarizer, tokens.Heuristic{}, testutil.NewFakeClock(time.Unix(0, 0)), cfg, filesDir, nil)
+	return engine.New(sq, summarizer, tokens.Heuristic{}, testutil.NewFakeClock(time.Unix(0, 0)), cfg, filesDir, nil, nil)
 }
 
 func modelSummarizer(reply func(prompt string) (string, error)) *summarize.CLISummarizer {

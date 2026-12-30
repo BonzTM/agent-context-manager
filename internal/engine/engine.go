@@ -87,14 +87,20 @@ type Compactor struct {
 	clock      core.Clock
 	cfg        Config
 	filesDir   string
+	redact     func(string) string
 	logger     *slog.Logger
 }
 
 // New builds a Compactor. filesDir is where offloaded large files are written
-// (empty disables offload). logger may be nil.
-func New(store Store, summarizer core.Summarizer, counter core.TokenCounter, clock core.Clock, cfg Config, filesDir string, logger *slog.Logger) *Compactor {
+// (empty disables offload). redact runs on every text that is built from messages,
+// because joined lines can form a credential that no message shows; nil keeps the
+// text. logger may be nil.
+func New(store Store, summarizer core.Summarizer, counter core.TokenCounter, clock core.Clock, cfg Config, filesDir string, redact func(string) string, logger *slog.Logger) *Compactor {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
+	}
+	if redact == nil {
+		redact = func(text string) string { return text }
 	}
 	return &Compactor{
 		store:      store,
@@ -103,6 +109,7 @@ func New(store Store, summarizer core.Summarizer, counter core.TokenCounter, clo
 		clock:      clock,
 		cfg:        cfg,
 		filesDir:   filesDir,
+		redact:     redact,
 		logger:     logger,
 	}
 }

@@ -35,7 +35,12 @@ func (s *SQLite) AppendBatch(ctx context.Context, in core.BatchInput) (out []cor
 	if err != nil {
 		return nil, err
 	}
-	if err = placeNewRows(ctx, tx, in.ConversationID, tail, out); err != nil {
+	if in.Reorder {
+		err = sortByTime(ctx, tx, in.ConversationID, out)
+	} else {
+		err = placeNewRows(ctx, tx, in.ConversationID, tail, out)
+	}
+	if err != nil {
 		return nil, err
 	}
 	for _, hint := range in.OriginHints {
@@ -65,6 +70,9 @@ func appendAll(ctx context.Context, tx *sql.Tx, in core.BatchInput, lastSeq int6
 			return nil, errors.New("store: batch message belongs to another conversation")
 		}
 		existing, externalID, err := findStored(ctx, tx, message)
+		if err == nil && existing == nil && in.Reorder {
+			existing, err = findImported(ctx, tx, message, externalID)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -167,6 +175,28 @@ func findStored(ctx context.Context, tx *sql.Tx, in core.MessageInput) (*core.Me
 		existing, err = claimFinal(ctx, tx, in, hash)
 	}
 	return existing, in.ExternalID, err
+}
+
+// findImported finds an answer that an older version recovered without its host
+// time, under another ID. The caller then stores the time, so that each such row
+// matches one transcript entry and a real repeat stays a message of its own.
+func findImported(ctx context.Context, tx *sql.Tx, in core.MessageInput, externalID string) (*core.Message, error) {
+	if in.Role != core.RoleAssistant || in.EventAt.IsZero() || strings.TrimSpace(in.Content) == "" {
+		return nil, nil //nolint:nilnil // nil means "no imported answer", which is not an error
+	}
+	rows, err := queryMessages(ctx, tx, selectMessages+" WHERE m.conversation_id = ? AND m.role = ? AND m.content = ? AND "+
+		metaEventAt+" = '' AND "+metaAgentID+" = ? ORDER BY m.seq LIMIT ?",
+		in.ConversationID, string(in.Role), in.Content, in.AgentID, maxTwinCandidates)
+	if err != nil {
+		return nil, err
+	}
+	hash := core.IdentityHash(externalID, string(in.Role), in.Content, in.Raw)
+	for i := range rows {
+		if claimed, aErr := addAlias(ctx, tx, &rows[i], hash); aErr != nil || claimed {
+			return &rows[i], aErr
+		}
+	}
+	return nil, nil //nolint:nilnil // nil means "no unclaimed answer", which is not an error
 }
 
 // findSlot resolves a message whose external ID names a turn slot. The slot's
