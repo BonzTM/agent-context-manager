@@ -63,8 +63,7 @@ func TestApplyScrubBatchRejectsChangedRowAndRollsBack(t *testing.T) {
 	rewritten := []string{"clean", "", "", ""}
 	stale := batch[1]
 	stale.Values = []string{"other", "", "", ""}
-	cursor := ScrubCursor{Fingerprint: "f", Table: target.Table, RowID: batch[2].RowID, Key: batch[2].Key}
-	err = sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[0], rewritten}, {stale, rewritten}}, cursor)
+	err = sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[0], rewritten}, {stale, rewritten}})
 	if !errors.Is(err, ErrScrubConflict) {
 		t.Fatalf("err = %v, want conflict", err)
 	}
@@ -72,40 +71,35 @@ func TestApplyScrubBatchRejectsChangedRowAndRollsBack(t *testing.T) {
 	if err != nil || message.Content != "content a" {
 		t.Fatalf("partial batch survived: %q %v", message.Content, err)
 	}
-	if _, ok, err := sq.LoadScrubCursor(t.Context(), "f"); ok || err != nil {
-		t.Fatalf("cursor survived rollback: %t %v", ok, err)
-	}
 }
 
-func TestLoadScrubCursorRejectsStaleState(t *testing.T) {
+func TestMarkHoldsOnlyWhileLaterRowsAreTheOnlyNewOnes(t *testing.T) {
 	sq, target := seedScrubStore(t), messageTarget(t)
-	batch, err := sq.ScrubBatch(t.Context(), target, 0, 1, 1)
+	batch, err := sq.ScrubBatch(t.Context(), target, 0, 10, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	valid := ScrubCursor{Fingerprint: "f", Table: target.Table, RowID: batch[0].RowID, Key: batch[0].Key}
-	renumbered, missing, unknown := valid, valid, valid
-	renumbered.Key, missing.RowID, unknown.Table = "msg_other", 999, "gone"
+	last := batch[len(batch)-1]
+	valid := ScrubMark{RowID: last.RowID, Key: last.Key}
+	mutable := target
+	mutable.appendOnly = false
 	for name, test := range map[string]struct {
-		cursor      ScrubCursor
-		fingerprint string
-		want        bool
+		target ScrubTarget
+		mark   ScrubMark
+		want   bool
 	}{
-		"valid": {valid, "f", true}, "other rules": {valid, "g", false}, "renumbered row": {renumbered, "f", false},
-		"missing row": {missing, "f", false}, "unknown table": {unknown, "f", false},
+		"valid": {target, valid, true}, "nothing checked": {target, ScrubMark{}, false}, "changes in place": {mutable, valid, false},
+		"reused rowid": {target, ScrubMark{RowID: last.RowID, Key: "msg_other"}, false},
+		"deleted row":  {target, ScrubMark{RowID: 999, Key: last.Key}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := sq.ApplyScrubBatch(t.Context(), target, nil, test.cursor); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok, err := sq.LoadScrubCursor(t.Context(), test.fingerprint); ok != test.want || err != nil {
-				t.Fatalf("ok = %t, err = %v; want %t", ok, err, test.want)
+			if holds, err := sq.MarkHolds(t.Context(), test.target, test.mark); holds != test.want || err != nil {
+				t.Fatalf("holds = %t, err = %v; want %t", holds, err, test.want)
 			}
 		})
 	}
 }
 
-// The end-of-turn hook can retire the old index while a scrub works on it.
 func TestScrubContinuesWhenTheOldIndexIsRetired(t *testing.T) {
 	sq, db := openStore(t, newLegacyDatabase(t))
 	var target ScrubTarget
@@ -118,12 +112,11 @@ func TestScrubContinuesWhenTheOldIndexIsRetired(t *testing.T) {
 	if err != nil || len(batch) != 2 {
 		t.Fatalf("%d rows, %v", len(batch), err)
 	}
-	cursor := ScrubCursor{Fingerprint: "f", Table: target.Table, RowID: batch[1].RowID, Key: batch[1].Key}
-	if err := sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[0], []string{"clean"}}}, cursor); err != nil {
+	if err := sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[0], []string{"clean"}}}); err != nil {
 		t.Fatal(err)
 	}
 	stepUntil(t, sq, PhaseSwitch)
-	if err := sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[1], []string{"clean"}}}, cursor); !errors.Is(err, ErrScrubConflict) {
+	if err := sq.ApplyScrubBatch(t.Context(), target, []ScrubChange{{batch[1], []string{"clean"}}}); !errors.Is(err, ErrScrubConflict) {
 		t.Fatalf("err = %v, want conflict", err)
 	}
 	if rest, err := sq.ScrubBatch(t.Context(), target, 0, 10, 1<<20); err != nil || len(rest) != 0 {
@@ -132,8 +125,8 @@ func TestScrubContinuesWhenTheOldIndexIsRetired(t *testing.T) {
 	if last, err := sq.LastRowID(t.Context(), target); err != nil || last != 0 {
 		t.Fatalf("last row = %d, %v", last, err)
 	}
-	if _, ok, err := sq.LoadScrubCursor(t.Context(), "f"); !ok || err != nil {
-		t.Fatalf("position lost: %t, %v", ok, err)
+	if holds, err := sq.MarkHolds(t.Context(), target, ScrubMark{RowID: batch[1].RowID, Key: batch[1].Key}); !holds || err != nil {
+		t.Fatalf("a retired index needs no second check: %t, %v", holds, err)
 	}
 	if err := sq.PurgeSearchIndexes(t.Context()); err != nil {
 		t.Fatal(err)

@@ -20,6 +20,8 @@ const (
 	scrubBatchRows    = 500
 	scrubBatchBytes   = 8 << 20
 	scrubBatchRetries = 3
+	scrubSettleRounds = 50 // a round reads only new rows and the small tables
+	scrubEraseRounds  = 3
 	progressInterval  = 5 * time.Second
 	activeWindow      = 5 * time.Minute
 	hookBusyWait      = 5 * time.Second // the store's busy timeout
@@ -43,7 +45,7 @@ func newScrubCmd(a *app) *cobra.Command {
 			"of about twice the database size.\n\n" +
 			"--apply rewrites matches in place, keeps message ids, cleans the search\n" +
 			"indexes, and rewrites the database file so that old bytes are gone from it.\n" +
-			"An interrupted run continues where it stopped.\n\n" +
+			"You can run an interrupted scrub again.\n\n" +
 			"No backup is made, because a backup would keep the secrets. Use --backup to make\n" +
 			"one anyway, and delete it when you have checked the result.\n" +
 			"Rotate every credential that was stored; a scrub does not make it safe again.",
@@ -63,6 +65,9 @@ func newScrubCmd(a *app) *cobra.Command {
 	return cmd
 }
 
+// errStillWriting means that the run cannot vouch for every stored row.
+var errStillWriting = errors.New("other processes keep storing messages, so not every row was checked; stop your agents")
+
 // scrubber runs one scrub over an open store.
 type scrubber struct {
 	app    *app
@@ -73,6 +78,8 @@ type scrubber struct {
 	allowActive  bool
 	out          io.Writer
 	lastProgress time.Time
+	marks        map[string]store.ScrubMark // per table, the last row checked
+	version      int64                      // the data version that marks belong to
 }
 
 func runScrub(cmd *cobra.Command, s *scrubber, backup string) error {
@@ -100,7 +107,7 @@ func runScrub(cmd *cobra.Command, s *scrubber, backup string) error {
 	}
 	if err := s.run(ctx); err != nil {
 		if s.apply {
-			return fmt.Errorf("scrub: incomplete, run it again to continue: %w", err)
+			return fmt.Errorf("scrub: incomplete, run it again; rows that are already clean stay clean: %w", err)
 		}
 		return fmt.Errorf("scrub: %w", err)
 	}
@@ -113,28 +120,71 @@ func (s *scrubber) run(ctx context.Context) error {
 			return err
 		}
 	}
-	matched, err := s.scrubTables(ctx)
+	matched, err := s.scan(ctx)
 	if err != nil {
 		return err
 	}
-	files, err := s.scrubFiles(ctx)
-	if err != nil {
-		return err
-	}
-	s.report("offloaded files", files)
-	matched += files.matched
 	if s.apply {
-		if err := s.finalize(ctx); err != nil {
-			return err
+		late, fErr := s.finalize(ctx)
+		if fErr != nil {
+			return fErr
 		}
+		matched += late
 	}
 	return s.summarize(matched)
 }
 
-// finalize always runs with --apply, even without a match: an earlier
-// interrupted run or a prune can have left old text in free pages. The cursor
-// goes last, so a refusal here does not cost another scan.
-func (s *scrubber) finalize(ctx context.Context) error {
+// scan checks every table and file once, from the start. A run after an
+// interruption does the same: rows that are already clean cost only the read.
+func (s *scrubber) scan(ctx context.Context) (matched int, err error) {
+	if s.version, err = s.store.DataVersion(ctx); err != nil {
+		return 0, err
+	}
+	s.marks = map[string]store.ScrubMark{}
+	for _, target := range store.ScrubTargets() {
+		s.app.logger.Info("scrub: scanning", "table", target.Table)
+		tally, tErr := s.scrubTable(ctx, target, store.ScrubMark{})
+		if tErr != nil {
+			return matched, tErr
+		}
+		s.report(target.Table, tally)
+		matched += tally.matched
+	}
+	files, err := s.scrubFiles(ctx)
+	if err != nil {
+		return matched, err
+	}
+	s.report("offloaded files", files)
+	s.reportForeignFiles(files)
+	return matched + files.matched, nil
+}
+
+// finalize removes the old bytes. It always runs with --apply, even without a
+// match: an earlier interrupted run or a prune can have left old text in free
+// pages. Rows that other processes stored in the meantime are checked before and
+// after VACUUM, and one that held a secret needs another round.
+func (s *scrubber) finalize(ctx context.Context) (matched int, err error) {
+	for range scrubEraseRounds {
+		before, err := s.settle(ctx)
+		if err != nil {
+			return matched, err
+		}
+		if err = s.erase(ctx); err != nil {
+			return matched, err
+		}
+		after, err := s.settle(ctx)
+		if err != nil {
+			return matched, err
+		}
+		matched += before + after
+		if after == 0 {
+			return matched, nil
+		}
+	}
+	return matched, errStillWriting
+}
+
+func (s *scrubber) erase(ctx context.Context) error {
 	s.app.logger.Info("scrub: cleaning search indexes")
 	if err := s.store.PurgeSearchIndexes(ctx); err != nil {
 		return err
@@ -148,7 +198,63 @@ func (s *scrubber) finalize(ctx context.Context) error {
 		return err
 	}
 	reportVacuumLock(s.out, time.Since(start))
-	return s.store.ClearScrubCursor(ctx)
+	return nil
+}
+
+// settle checks what other processes stored since the last check, until nothing
+// has changed. Only then has this run seen every row that is present.
+func (s *scrubber) settle(ctx context.Context) (matched int, err error) {
+	for range scrubSettleRounds {
+		version, err := s.store.DataVersion(ctx)
+		if err != nil || version == s.version {
+			return matched, err
+		}
+		late, err := s.scanLate(ctx)
+		if err != nil {
+			return matched, err
+		}
+		s.version = version
+		matched += late
+	}
+	return matched, errStillWriting
+}
+
+func (s *scrubber) scanLate(ctx context.Context) (int, error) {
+	var total scrubTally
+	filesChanged := false
+	for _, target := range store.ScrubTargets() {
+		mark := s.marks[target.Table]
+		holds, err := s.store.MarkHolds(ctx, target, mark)
+		if err != nil {
+			return total.matched, err
+		}
+		if !holds {
+			mark = store.ScrubMark{}
+		}
+		tally, err := s.scrubTable(ctx, target, mark)
+		if err != nil {
+			return total.matched, err
+		}
+		if target.Table == "large_files" {
+			filesChanged = s.marks[target.Table] != mark
+		}
+		total.matched += tally.matched
+		total.scanned += tally.scanned
+		total.add(tally.classes)
+	}
+	if filesChanged {
+		files, err := s.scrubFiles(ctx)
+		if err != nil {
+			return total.matched, err
+		}
+		total.matched += files.matched
+		total.scanned += files.scanned
+		total.add(files.classes)
+	}
+	if total.matched > 0 {
+		s.report("stored during the scrub", total)
+	}
+	return total.matched, nil
 }
 
 func reportVacuumLock(out io.Writer, locked time.Duration) {
@@ -221,6 +327,7 @@ func (s *scrubber) summarize(matched int) error {
 // scrubTally counts one table or the offloaded files.
 type scrubTally struct {
 	scanned, matched int
+	foreign          int // files that are not acm's own offload files
 	classes          privacy.Counts
 }
 
@@ -241,55 +348,24 @@ func (s *scrubber) report(name string, tally scrubTally) {
 	fmt.Fprintln(s.out)
 }
 
-func (s *scrubber) scrubTables(ctx context.Context) (matched int, err error) {
-	targets := store.ScrubTargets()
-	first, cursor, err := s.resumePoint(ctx, targets)
-	if err != nil {
-		return 0, err
-	}
-	for index, target := range targets[first:] {
-		after := int64(0)
-		if index == 0 {
-			after = cursor.RowID
-		}
-		s.app.logger.Info("scrub: scanning", "table", target.Table)
-		tally, err := s.scrubTable(ctx, target, after)
-		if err != nil {
-			return matched, err
-		}
-		s.report(target.Table, tally)
-		matched += tally.matched
-	}
-	return matched, nil
-}
-
-// resumePoint returns the first target to scan. A dry run always scans all.
-func (s *scrubber) resumePoint(ctx context.Context, targets []store.ScrubTarget) (int, store.ScrubCursor, error) {
-	if !s.apply {
-		return 0, store.ScrubCursor{}, nil
-	}
-	cursor, ok, err := s.store.LoadScrubCursor(ctx, s.policy.Fingerprint())
-	if err != nil || !ok {
-		return 0, store.ScrubCursor{}, err
-	}
-	index := slices.IndexFunc(targets, func(target store.ScrubTarget) bool { return target.Table == cursor.Table })
-	fmt.Fprintf(s.out, "continuing an interrupted scrub at %s; counts cover only the remaining rows\n", cursor.Table)
-	return max(index, 0), cursor, nil
-}
-
-func (s *scrubber) scrubTable(ctx context.Context, target store.ScrubTarget, after int64) (scrubTally, error) {
+// scrubTable checks the rows after mark and moves the table's mark to the last one.
+func (s *scrubber) scrubTable(ctx context.Context, target store.ScrubTarget, mark store.ScrubMark) (scrubTally, error) {
 	var tally scrubTally
 	total, err := s.store.LastRowID(ctx, target)
 	if err != nil {
 		return tally, err
 	}
 	for {
-		last, done, err := s.scrubBatch(ctx, target, after, &tally)
-		if err != nil || done {
+		last, done, err := s.scrubBatch(ctx, target, mark.RowID, &tally)
+		if err != nil {
 			return tally, err
 		}
-		after = last
-		s.progress(target.Table, last, total, tally)
+		if done {
+			s.marks[target.Table] = mark
+			return tally, nil
+		}
+		mark = last
+		s.progress(target.Table, last.RowID, total, tally)
 	}
 }
 
@@ -305,32 +381,30 @@ func (s *scrubber) progress(table string, row, total int64, tally scrubTally) {
 
 // scrubBatch processes one batch. It reads and inspects without a lock, and
 // retries when a concurrent writer changed a row in between.
-func (s *scrubber) scrubBatch(ctx context.Context, target store.ScrubTarget, after int64, tally *scrubTally) (last int64, done bool, err error) {
+func (s *scrubber) scrubBatch(ctx context.Context, target store.ScrubTarget, after int64, tally *scrubTally) (last store.ScrubMark, done bool, err error) {
 	for range scrubBatchRetries {
 		var rows []store.ScrubRow
 		rows, err = s.store.ScrubBatch(ctx, target, after, scrubBatchRows, scrubBatchBytes)
 		if err != nil || len(rows) == 0 {
-			return after, true, err
+			return last, true, err
 		}
 		changes, counts := s.inspect(target, rows)
 		final := rows[len(rows)-1]
-		if s.apply {
-			err = s.store.ApplyScrubBatch(ctx, target, changes, store.ScrubCursor{
-				Fingerprint: s.policy.Fingerprint(), Table: target.Table, RowID: final.RowID, Key: final.Key,
-			})
+		if s.apply && len(changes) > 0 {
+			err = s.store.ApplyScrubBatch(ctx, target, changes)
 		}
 		if errors.Is(err, store.ErrScrubConflict) {
 			continue
 		}
 		if err != nil {
-			return after, true, err
+			return last, true, err
 		}
 		tally.scanned += len(rows)
 		tally.matched += len(changes)
 		tally.add(counts)
-		return final.RowID, false, nil
+		return store.ScrubMark{RowID: final.RowID, Key: final.Key}, false, nil
 	}
-	return after, true, err
+	return last, true, err
 }
 
 func (s *scrubber) inspect(target store.ScrubTarget, rows []store.ScrubRow) ([]store.ScrubChange, privacy.Counts) {
@@ -352,7 +426,7 @@ func (s *scrubber) inspect(target store.ScrubTarget, rows []store.ScrubRow) ([]s
 
 func (s *scrubber) redactColumn(column, key, value string) (string, privacy.Counts) {
 	switch column {
-	case "external_id":
+	case "external_id", "turn_id", "agent_id":
 		return s.policy.RedactIdentifier(value)
 	case "session_id":
 		redacted, counts := s.policy.RedactIdentifier(value)

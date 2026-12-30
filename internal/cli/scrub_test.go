@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -384,70 +388,213 @@ func TestScrubRefusesDisabledRedaction(t *testing.T) {
 	}
 }
 
-func TestScrubContinuesAnInterruptedRun(t *testing.T) {
-	root := t.TempDir()
-	dbPath := filepath.Join(root, "acm.db")
-	seedDirtyDatabase(t, root)
+func newTestScrubber(t *testing.T, root string) *scrubber {
+	t.Helper()
 	policy, err := privacy.Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := holdDatabaseOpen(t, dbPath)
-	sq := store.NewSQLite(db, core.SystemClock{})
-	target := store.ScrubTargets()[0]
-	s := &scrubber{store: sq, policy: policy, apply: true}
-	var tally scrubTally
-	if _, _, err := s.scrubBatch(t.Context(), target, 0, &tally); err != nil {
+	dbPath := filepath.Join(root, "acm.db")
+	sq := store.NewSQLite(holdDatabaseOpen(t, dbPath), core.SystemClock{})
+	if err := sq.PrepareScrub(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	a := &app{clock: core.SystemClock{}, logger: slog.New(slog.DiscardHandler)}
+	a.cfg.DBPath = dbPath
+	return &scrubber{app: a, store: sq, policy: policy, apply: true, allowActive: true, out: io.Discard}
+}
+
+// storeUnfiltered writes messages as an acm without these rules does.
+func storeUnfiltered(t *testing.T, dbPath string, ids ...string) {
+	t.Helper()
+	sq := store.NewSQLite(holdDatabaseOpen(t, dbPath), core.SystemClock{})
+	conversation, err := sq.EnsureConversation(t.Context(), core.ConversationInput{Agent: core.AgentCodex, SessionID: "late", Title: "password=" + scrubMarker + "7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if _, _, err := sq.AppendMessage(t.Context(), core.MessageInput{
+			ConversationID: conversation.ID, Role: core.RoleUser, Content: "password=" + scrubMarker + id, ExternalID: id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestScrubAfterAnInterruptionChecksEveryRow(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "acm.db")
+	seedDirtyDatabase(t, root)
+	s := newTestScrubber(t, root)
+	s.marks = map[string]store.ScrubMark{}
+	for _, target := range store.ScrubTargets()[:2] {
+		if _, err := s.scrubTable(t.Context(), target, store.ScrubMark{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := s.scrubBatch(ctx, store.ScrubTargets()[1], 0, &tally); err == nil {
-		t.Fatal("cancelled batch reported success")
+	if _, err := s.scrubTable(ctx, store.ScrubTargets()[2], store.ScrubMark{}); err == nil {
+		t.Fatal("cancelled table reported success")
 	}
+	storeUnfiltered(t, dbPath, "a", "b")
 
 	output := runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
-	if !strings.Contains(output, "continuing an interrupted scrub at conversations") || !strings.Contains(output, "conversations: scanned=0") {
-		t.Fatalf("did not resume: %q", output)
+	if !strings.Contains(output, "conversations: scanned=2 matched=1") || !strings.Contains(output, "messages: scanned=5 matched=2") {
+		t.Fatalf("rows were skipped: %q", output)
 	}
 	assertNoSecretBytes(t, root)
-	if output := runACM(t, dbPath, "", "scrub", "--apply", "--allow-active"); strings.Contains(output, "continuing") {
-		t.Fatalf("cursor survived a completed run: %q", output)
+}
+
+func TestScrubChecksRowsStoredAfterItsScan(t *testing.T) {
+	for name, arrive := range map[string]func(t *testing.T, dbPath string){
+		"new rows": func(t *testing.T, dbPath string) { t.Helper(); storeUnfiltered(t, dbPath, "a", "b") },
+		"reused last row": func(t *testing.T, dbPath string) {
+			t.Helper()
+			db := holdDatabaseOpen(t, dbPath)
+			if _, err := db.SQL().ExecContext(t.Context(), "DELETE FROM messages WHERE rowid = (SELECT MAX(rowid) FROM messages)"); err != nil {
+				t.Fatal(err)
+			}
+			storeUnfiltered(t, dbPath, "a")
+		},
+		"changed row": func(t *testing.T, dbPath string) {
+			t.Helper()
+			db := holdDatabaseOpen(t, dbPath)
+			if _, err := db.SQL().ExecContext(t.Context(), "UPDATE conversations SET title = ?", "password="+scrubMarker+"8"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			seedDirtyDatabase(t, root)
+			s := newTestScrubber(t, root)
+			if _, err := s.scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			arrive(t, s.app.cfg.DBPath)
+			matched, err := s.finalize(t.Context())
+			if err != nil || matched == 0 {
+				t.Fatalf("matched = %d, %v", matched, err)
+			}
+			assertNoSecretBytes(t, root)
+
+			arrive(t, s.app.cfg.DBPath) // the state after VACUUM is checked too
+			if late, err := s.settle(t.Context()); err != nil || (name != "new rows" && late == 0) {
+				t.Fatalf("late = %d, %v", late, err)
+			}
+		})
+	}
+}
+
+const (
+	testConversation = "conv_0123456789abcdef01234567"
+	testMessage      = "msg_0123456789abcdef0123456"
+)
+
+func writeTestFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != content {
+		t.Errorf("%s = %q, %v; want %q", path, got, err, content)
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != mode {
+		t.Errorf("%s has mode %o, want %o", path, info.Mode().Perm(), mode)
 	}
 }
 
 func TestScrubRecoversInterruptedFileSwap(t *testing.T) {
-	root := t.TempDir()
-	directory := filepath.Join(root, "files", "conv")
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	root := filepath.Join(t.TempDir(), ".acm")
+	directory := filepath.Join(root, "files", testConversation)
 	secret := "password=" + scrubMarker + "6"
-	for name, content := range map[string]string{
-		"lost.txt" + scrubOldSuffix: secret, "lost.txt" + scrubNewSuffix: "partial",
-		"done.txt": "clean", "done.txt" + scrubOldSuffix: secret,
-	} {
-		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	outside := filepath.Join(t.TempDir(), "outside.txt")
-	if err := os.WriteFile(outside, []byte(secret), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(directory, "link.txt")); err != nil {
-		t.Skipf("symbolic links unavailable: %v", err)
-	}
+	lost, done := filepath.Join(directory, testMessage+"1.txt"), filepath.Join(directory, testMessage+"2.txt")
+	writeTestFile(t, lost+scrubOldSuffix, secret, 0o640)
+	writeTestFile(t, lost+scrubNewSuffix, "partial", 0o600)
+	writeTestFile(t, done, "clean", 0o600)
+	writeTestFile(t, done+scrubOldSuffix, secret, 0o600)
 
 	runACM(t, filepath.Join(root, "acm.db"), "", "scrub", "--apply", "--allow-active")
-	if content, err := os.ReadFile(filepath.Join(directory, "lost.txt")); err != nil || string(content) != "password=[REDACTED:credential]" {
-		t.Fatalf("recovered file = %q, %v", content, err)
-	}
+	assertFile(t, lost, "password=[REDACTED:credential]", 0o640)
+	assertFile(t, done, "clean", 0o600)
 	if leftovers, err := filepath.Glob(filepath.Join(directory, "*.scrub-*")); err != nil || len(leftovers) != 0 {
 		t.Fatalf("leftovers = %v, %v", leftovers, err)
 	}
-	if content, err := os.ReadFile(outside); err != nil || string(content) != secret {
-		t.Fatalf("scrub followed a symbolic link: %v", err)
+}
+
+func TestScrubNeverTouchesUserFiles(t *testing.T) {
+	secret := "password=" + scrubMarker + "6"
+	for _, owner := range []string{"src", ".acm"} {
+		t.Run(owner, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), owner)
+			elsewhere := t.TempDir()
+			compose := filepath.Join(root, "files", "app", "compose.yml")
+			leftover := filepath.Join(root, "files", "app", "notes"+scrubOldSuffix)
+			recorded := filepath.Join(elsewhere, "recorded.txt")
+			linked := filepath.Join(elsewhere, "linked", testMessage+"3.txt")
+			target := filepath.Join(elsewhere, "target.txt")
+			for _, path := range []string{compose, leftover, recorded, linked, target} {
+				writeTestFile(t, path, secret, 0o755)
+			}
+			conversation := filepath.Join(root, "files", testConversation)
+			if err := os.MkdirAll(conversation, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			linkedDir := filepath.Join(root, "files", "conv_ffffffffffffffffffffffff")
+			linkedFile := filepath.Join(conversation, testMessage+"4.txt")
+			if err := errors.Join(os.Symlink(filepath.Dir(linked), linkedDir), os.Symlink(target, linkedFile)); err != nil {
+				t.Skipf("symbolic links unavailable: %v", err)
+			}
+			dbPath := filepath.Join(root, "acm.db")
+			recordOffloads(t, dbPath, recorded, compose, linkedFile, filepath.Join(linkedDir, testMessage+"3.txt"))
+
+			output := runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
+			if !strings.Contains(output, "offloaded files: scanned=0") || !strings.Contains(output, "were not checked") {
+				t.Errorf("output = %q", output)
+			}
+			for _, path := range []string{compose, leftover, recorded, linked, target} {
+				assertFile(t, path, secret, 0o755)
+			}
+		})
+	}
+}
+
+func TestScrubCleansRecordedOffloadsInAnotherDotAcm(t *testing.T) {
+	// The database file that the old path bug created has its files elsewhere.
+	other := filepath.Join(t.TempDir(), "c#app", ".acm", "files", testConversation, testMessage+"5.txt")
+	writeTestFile(t, other, "password="+scrubMarker+"6", 0o640)
+	dbPath := filepath.Join(t.TempDir(), "c")
+	recordOffloads(t, dbPath, other)
+	runACM(t, dbPath, "", "scrub", "--apply", "--allow-active")
+	assertFile(t, other, "password=[REDACTED:credential]", 0o640)
+}
+
+func recordOffloads(t *testing.T, dbPath string, paths ...string) {
+	t.Helper()
+	runACM(t, dbPath, `{"agent":"codex","session_id":"s","messages":[{"role":"user","content":"x","external_id":"1"}]}`, "ingest")
+	sq := store.NewSQLite(holdDatabaseOpen(t, dbPath), core.SystemClock{})
+	conversation := core.DeriveConversationID(core.AgentCodex, "s")
+	for index, path := range paths {
+		if _, err := sq.CreateLargeFile(t.Context(), core.LargeFile{ConversationID: conversation, MessageID: strconv.Itoa(index), StorageURI: path}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

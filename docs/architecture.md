@@ -281,7 +281,7 @@ same bounded feedback/retry path as processor errors.
 | `summary_expansions` | When each summary was last expanded, which `acm prune` counts as use |
 | `host_compactions` | One row for each compaction that a host ran, with its redacted summary |
 | `recall_injections` | Which stored items a recovery block quoted |
-| `meta` | State of the storage upgrade and of an interrupted scrub |
+| `meta` | State of the storage upgrade |
 
 Schema is managed with embedded, ordered migrations applied automatically when the
 database is opened.
