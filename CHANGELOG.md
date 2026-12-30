@@ -9,8 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.md).
 
-<!-- IN PROGRESS: add a line under "Changed" for the stricter automatic recall before the release. -->
-
 ### Breaking
 
 - **Storage.** After `acm storage upgrade` has switched a database, acm 1.4 and
@@ -40,12 +38,15 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
 - `acm rehome` moves conversations into the database of their own project. It repairs
   databases that pooled several projects or were stranded in worktrees, infers the
   project of a deleted directory, and accepts `--map` for the rest. It is a dry run
-  without `--apply`, and verifies each copy before it removes the source.
+  without `--apply`, and verifies each copy before it removes the source. It warns
+  that the source file holds the moved text until a scrub or a VACUUM.
 - `acm storage upgrade` stores message text once instead of three times. It works in
   short steps, continues after an interruption, and returns the space to the disk
   with `--reclaim`.
 - `acm compact --upgrade` regenerates existing summaries from their original
   messages. Summary IDs and links stay valid. `--max-upgrades` limits one run.
+  Without a model, it replaces only old summaries that acm provably made itself, and
+  reports how many it skips.
 - Recovery after a host compaction for Claude Code, Codex and OpenCode. The agent
   receives one short block with its latest request, its own recent statements and
   its last tool calls, all verbatim. Claude Code and OpenCode also receive notes for
@@ -67,6 +68,15 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
 
 ### Changed
 
+- Automatic recall injects at most 3 relevant statements (1,500 characters), never
+  live or repeated ones, and no tool output.
+- `--recall` defaults to 3; higher values count as 3.
+- Wrong usage exits 2. `acm hook` never does, because hosts treat that status as a
+  block.
+- `acm ingest` rejects duplicate members, warns about unknown ones, matches member
+  names by exact case and reads at most 64 MiB.
+- `acm hook` reads at most 64 MiB. A larger payload is a recorded hook failure.
+- `acm map` does not resume a state file with unknown or duplicate members.
 - Turns are stored in the order in which they happened. Claude Code, Codex and
   Antigravity transcripts are read incrementally at every prompt, tool and stop
   hook, so assistant text precedes the tool call that follows it.
@@ -87,6 +97,8 @@ Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.
 
 ### Fixed
 
+- `acm init --global` keeps the order, numbers and layout of your settings, and
+  refuses ambiguous files.
 - A project path that contains `#`, `?` or `%` opened a different file. `acm rehome`
   in that project moves the conversations back.
 - `acm` opens existing databases on Windows, and `acm doctor` no longer reports file

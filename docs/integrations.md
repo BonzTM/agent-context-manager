@@ -191,8 +191,8 @@ Known gaps:
 
 ## Hook failures
 
-`acm hook` exits 0 when it cannot read a payload or reach the database, so a
-failure never stops or disturbs the host. It writes the cause to stderr and adds
+`acm hook` exits 0 when it cannot read a payload, when the payload is larger than
+64 MiB, or when it cannot reach the database, so a failure never stops or disturbs the host. It writes the cause to stderr and adds
 the time, host, event and step to `.acm/hook-failures.jsonl`. That file holds no
 error text and no payload, and stays below about 64 KB. `acm doctor` warns about
 failures of the last 7 days. Wrong flags and an unreadable `.acm-policy.toml` still
@@ -301,6 +301,8 @@ in that directory:
   replayed after a disconnect, so events emitted while the plugin reconnects are
   not captured. The plugin and the binary can have different versions: `acm
   ingest` stores a message that has unknown members, and warns on stderr.
+  A failure of `acm opencode-context`, such as a missing `session_id`, exits 1. The
+  plugin then sends the request unchanged.
 - **Active window.** Before each model request, the session `context` hook
   requests a bounded, versioned plan from `acm opencode-context`. The binary
   archives messages outside the protected count-and-token tail, assembles active
