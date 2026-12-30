@@ -1,6 +1,6 @@
 // Replay harness for the embedded OpenCode plugin (run by opencode_plugin_test.go
 // under Bun). It loads the plugin with a fake OpenCode 2.x context, streams the
-// recorded events, runs the session context and compaction hooks once, and
+// recorded events, runs the session context hook for three requests and the compaction hook once, and
 // prints the resulting request to stdout as JSON. The fake `acm` on PATH records
 // every invocation for the Go test to assert on.
 import { readFileSync } from "node:fs"
@@ -52,8 +52,18 @@ const request = {
     { id: "msg_new", role: "user", content: [text("new question"), { type: "text", text: "stale", metadata: { acmContext: "retrieved-context" } }] },
   ],
 }
+// A later request of the same turn, then the first one of the next turn. OpenCode
+// builds each request from its own history, so earlier edits are gone.
+const again = structuredClone(request)
+const next = structuredClone(request)
+next.messages.push({ id: "msg_next", role: "user", content: [text("next question")] })
 await hooks.context(request)
+await hooks.context(again)
+await hooks.context(next)
+const recoveries = [request, again, next].map(
+  ({ messages }) => messages.flatMap((message: any) => message.content).filter((part: any) => part.metadata?.acmContext === "recovery").length,
+)
 const compaction = { sessionID: "ses_test", system: [] as any[] }
 await hooks.compaction(compaction)
 await cleanup?.()
-console.log(JSON.stringify({ request, compaction }))
+console.log(JSON.stringify({ request, recoveries, compaction }))

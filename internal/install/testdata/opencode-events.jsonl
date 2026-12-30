@@ -26,3 +26,4 @@
 {"type":"session.tool.success","location":{"directory":"__DIR__"},"created":1782000004000,"data":{"sessionID":"ses_test","assistantMessageID":"msg_step4","id":"toolu_3","content":[{"type":"text","text":"contents"}]}}
 {"type":"session.step.ended","location":{"directory":"__DIR__"},"data":{"sessionID":"ses_test","assistantMessageID":"msg_step4","finish":"tool-calls"}}
 {"type":"session.execution.succeeded","data":{"sessionID":"ses_test"}}
+{"type":"session.compaction.ended","location":{"directory":"__DIR__"},"created":1782000005000,"data":{"sessionID":"ses_test","reason":"auto","text":"host summary"}}

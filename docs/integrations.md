@@ -37,13 +37,24 @@ What it installs per agent:
 
 | Agent | Config / files written | Instructions appended |
 |-------|------------------------|-----------------------|
-| Claude Code | `~/.claude/settings.json` — `UserPromptSubmit`+`PostToolUse`+`Stop` hooks + `Bash(acm:*)` permission | `~/.claude/CLAUDE.md` |
-| Codex | `~/.codex/hooks.json` — `UserPromptSubmit`+`PostToolUse`+`Stop` hooks; `~/.codex/config.toml` — `notify` (assistant-turn capture) | `~/.codex/AGENTS.md` |
+| Claude Code | `~/.claude/settings.json` — `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStop`, `PreCompact`, `PostCompact` and `SessionStart` (matcher `compact`) hooks + `Bash(acm:*)` permission | `~/.claude/CLAUDE.md` |
+| Codex | `~/.codex/hooks.json` — `UserPromptSubmit`, `PostToolUse`, `Stop`, `SubagentStop`, `PreCompact`, `PostCompact` and `SessionStart` (matcher `^compact$`) hooks; `~/.codex/config.toml` — `notify` (assistant-turn capture) | `~/.codex/AGENTS.md` |
 | OpenCode | `~/.config/opencode/plugins/acm/server.ts` — the plugin (OpenCode 2.x), auto-loaded (no `opencode.json` edit) | `~/.config/opencode/AGENTS.md` |
 | Antigravity | `~/.gemini/config/hooks.json` — named `"acm"` block with `PreInvocation`+`PostToolUse`+`Stop` hooks | `~/.gemini/AGENTS.md` |
 
+**After an upgrade, run the same command again.** It adds the hooks that the new
+version needs and leaves every other entry in its place. `acm doctor` reports a
+missing hook of Claude Code, Codex or Antigravity, and an OpenCode plugin that
+differs from the installed version.
+
 Notes:
 
+- **Codex skips every new or changed hook until you trust it.** Start `codex`,
+  enter `/hooks`, and trust the acm hooks
+  ([Codex hooks](https://learn.chatgpt.com/docs/hooks)). `acm doctor` warns about
+  acm hooks without a trust record. It reads `[hooks.state]` in `config.toml`,
+  which is observed (codex-cli 0.180.0) and not documented. It cannot detect a
+  record that belongs to an older version of a hook.
 - **Codex** hooks live in `~/.codex/hooks.json` (user-level, no project trust
   required). `notify` must be a top-level key in the global config, and the
   installer parses the TOML and places it there.
@@ -86,13 +97,72 @@ Stored `seq` follows the order in which things happened in the host turn.
 Known limits:
 
 - Claude Code writes subagent text to separate files. `acm` stores a subagent's
-  tool calls, not its text.
-- Claude Code reports a failed tool call through `PostToolUseFailure`. `acm hook`
-  accepts that event, but the installer does not register it yet.
+  tool calls and, from `SubagentStop`, its final message. It does not store the
+  text in between. A subagent that reports through the `SubagentHandback` tool has
+  its report in that tool call.
+- `SubagentStop` also fires for internal Claude Code agents, such as prompt
+  suggestions. `acm` skips them by their empty `agent_type`. In a session that
+  runs with `--agent`, they carry that agent's name and are stored.
 - Antigravity timestamps have a resolution of one second. Text that Antigravity
   writes after the hook, in the same second as a tool call, can be stored after
   that call.
 - Parallel tool calls are stored in the order in which their hooks started.
+
+## Recovery after a host compaction
+
+When a host compacts its context, `acm` gives the agent a short block with its own
+earlier words. The block holds, in this order:
+
+1. a statement that these are earlier statements and not verified facts;
+2. the latest human request;
+3. the agent's recent statements;
+4. up to 15 tool calls, as name, target and outcome, without output;
+5. earlier human messages;
+6. up to 3 summary IDs.
+
+All text is verbatim and comes from the redacted store. Items 2 and 5 can lose
+their middle, and the block then names the message ID. Other items are complete or
+absent. The block never presents automation as a human request. It leaves out text
+that the host's summary or the kept messages already contain. The latest request
+is the exception, because a summary does not say which request came last.
+
+| | Claude Code | Codex | OpenCode | Antigravity |
+|---|---|---|---|---|
+| Before | `PreCompact`: prints notes for the summary | `PreCompact`: prints nothing | `compaction` hook: adds the same notes to the system prompt | No event |
+| Host summary | `PostCompact` field `compact_summary` | Not sent | Event `session.compaction.ended`, field `text` | No event |
+| Block | `SessionStart` with source `compact` | `SessionStart` with source `compact` | First `context` hook after the event | None |
+| Budget | 8,000 characters | 1,800 tokens | 1,800 tokens | None |
+| Kept messages come from | Transcript, `compactMetadata` (observed, not documented) | Not read; earlier human messages get less space | Message IDs in the request | None |
+
+- **Once per compaction.** A repeated event injects nothing. `PostCompact` and
+  `SessionStart` can arrive in either order, and a missing event does not prevent
+  the block. No block follows `startup`, `resume`, `clear` or `fork`.
+- **OpenCode.** OpenCode does not keep edits of a request. The plugin therefore
+  repeats the same block for each request of that turn, and then stops. The notes
+  replace the earlier resume note: the summarizer sees the original messages, so
+  an acm summary would only add a second, weaker source. The plan still carries
+  `resume_note` for an older installed plugin.
+- **Antigravity** documents no compaction event, and its `SessionStart` has no
+  source field ([hooks](https://antigravity.google/docs/hooks)). `acm` prints `{}`.
+- **Host summary.** It is stored redacted. It is not searchable and is never a
+  source for acm's own summaries, because it is a paraphrase.
+- **Subagents.** A compaction inside a subagent is not recorded and gets no block.
+- **Privacy modes.** `ignore_sessions` gets nothing. `stateless_sessions` gets the
+  notes for the summary, but no block and no stored state.
+
+Sources: [Claude Code hooks](https://code.claude.com/docs/en/hooks),
+[Codex hooks](https://learn.chatgpt.com/docs/hooks),
+[OpenCode plugin types](https://github.com/anomalyco/opencode/blob/dev/packages/plugin/src/promise/session.ts).
+The OpenCode event fields were read in the installed version 2.6.7.
+
+## Hook failures
+
+`acm hook` exits 0 when it cannot read a payload or reach the database, so a
+failure never stops or disturbs the host. It writes the cause to stderr and adds
+the time, host, event and step to `.acm/hook-failures.jsonl`. That file holds no
+error text and no payload, and stays below about 64 KB. `acm doctor` warns about
+failures of the last 7 days. Wrong flags and an unreadable `.acm-policy.toml` still
+exit 1; a host treats that as a non-blocking error.
 
 ---
 
@@ -106,9 +176,11 @@ committable, repo-scoped configuration.
 `acm init claude-code` generates:
 
 - `settings.snippet.json` — hooks for `UserPromptSubmit` (capture + recall),
-  `PostToolUse` (capture), and `Stop` (final-answer capture + opportunistic
-  compaction), each preceded by transcript catch-up, plus a permission entry allowing the
-  `acm` command so drill-down does not prompt.
+  `PostToolUse` and `PostToolUseFailure` (capture), `Stop` (final-answer capture +
+  opportunistic compaction), `SubagentStop` (a subagent's conclusion), and
+  `PreCompact`, `PostCompact` and `SessionStart`
+  ([recovery](#recovery-after-a-host-compaction)), plus a permission entry allowing
+  the `acm` command so drill-down does not prompt.
 - `CLAUDE.acm.md` — the drill-down instruction block.
 
 **Setup**
@@ -120,6 +192,10 @@ Claude Code exposes capture and supplemental-context injection but not direct
 ownership of the active message array, so `acm` augments Claude Code's own context
 handling with a lossless side-record and recall.
 
+Claude Code 2.1.345 and later reports `context_window.context_window_size` on
+`Stop`. A window below 200,000 tokens lowers acm's own compaction budget. The other
+hosts send no window size in the payloads that `acm` reads.
+
 ---
 
 ## Codex
@@ -128,7 +204,9 @@ Codex loads hooks from `hooks.json` (user-level `~/.codex/hooks.json`, or
 `<repo>/.codex/hooks.json` for a trusted project). `acm init codex` generates:
 
 - `hooks.snippet.json` — `UserPromptSubmit` (capture + recall), `PostToolUse`
-  (capture), and `Stop` (final answer) hooks, each preceded by rollout catch-up.
+  (capture), `Stop` (final answer), `SubagentStop` (a subagent's conclusion), and
+  `PreCompact`, `PostCompact` and `SessionStart`
+  ([recovery](#recovery-after-a-host-compaction)) hooks.
 - `AGENTS.acm.md` — the drill-down instruction block.
 
 **Setup** (or just run `acm init --global codex`, which does all of this)
@@ -140,11 +218,12 @@ Codex loads hooks from `hooks.json` (user-level `~/.codex/hooks.json`, or
    Codex appends its notification JSON as one positional argument; `acm hook`
    accepts that form in addition to the stdin payload used by lifecycle hooks.
 3. Append `AGENTS.acm.md` to your project's `AGENTS.md`.
+4. Start `codex`, enter `/hooks`, and trust the acm hooks.
 
 Codex's shell tool may be sandboxed or gated; on a trusted project the `acm`
 drill-down commands run without repeated prompts.
 
-`acm doctor` verifies the executable, top-level notify command, all three hooks,
+`acm doctor` verifies the executable, top-level notify command, all acm hooks,
 owner-only database modes, latest Codex capture time, and conversations with
 prompts but no assistant rows. To recover assistant text missed by an older or
 broken integration, preview `acm backfill`, then persist the reported missing
@@ -193,13 +272,15 @@ in that directory:
   user message. It leaves messages that carry provider-native replay data
   unchanged.
 - **Guidance.** The `context` hook adds a drill-down hint to the system prompt,
-  and the `compaction` hook adds a bounded resume note.
+  and the `compaction` hook adds notes for OpenCode's summarizer. After the
+  compaction, the plan carries a
+  [recovery block](#recovery-after-a-host-compaction) once.
 
 Generated context is marked with an `acmContext` metadata field and a reserved
-`[Archived by acm:` or `<acm-recall>` prefix. Both the plugin and the capture
+`[Archived by acm:`, `<acm-recall>` or `<acm-recovery>` prefix. Both the plugin and the capture
 policy reject those markers before persistence, preventing transformed context
 from feeding back into the lossless store. Messages intentionally beginning
-with either reserved marker are therefore excluded from capture.
+with a reserved marker are therefore excluded from capture.
 
 ---
 

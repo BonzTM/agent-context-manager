@@ -22,6 +22,9 @@ const maxOpenCodeContextInput = 1 << 20
 type openCodeContextInput struct {
 	SessionID string `json:"session_id"`
 	Prompt    string `json:"prompt"`
+	// LiveMessageIDs are the host IDs of the messages in the request. A plugin
+	// without recovery support does not send them.
+	LiveMessageIDs []string `json:"live_message_ids"`
 }
 
 func newOpenCodeContextCmd(a *app) *cobra.Command {
@@ -97,7 +100,16 @@ func buildOpenCodeContextPlan(ctx context.Context, a *app, input openCodeContext
 	if err != nil {
 		return opencodectx.Plan{}, err
 	}
-	return opencodectx.BuildPlan(items, externalIDs, agents.RecallBlock(recall), config.FreshTailMessages)
+	plan, err := opencodectx.BuildPlan(items, externalIDs, agents.RecallBlock(recall), config.FreshTailMessages)
+	if err != nil || mode != privacy.SessionCapture || len(input.LiveMessageIDs) == 0 {
+		return plan, err
+	}
+	// Last, because a claimed recovery is not offered again.
+	plan.RecoveryText, err = a.recoverOpenCode(ctx, sq, input)
+	if err != nil {
+		a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recovery", err: err})
+	}
+	return plan, nil
 }
 
 func openCodeRecall(ctx context.Context, sq *store.SQLite, input openCodeContextInput, config engine.Config) ([]agents.RecallHit, error) {

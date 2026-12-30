@@ -31,7 +31,11 @@ type Plan struct {
 	ArchivePlaceholder string   `json:"archive_placeholder,omitempty"`
 	SummaryText        string   `json:"summary_text,omitempty"`
 	RecallText         string   `json:"recall_text,omitempty"`
-	ResumeNote         string   `json:"resume_note,omitempty"`
+	// ResumeNote serves plugins from before acm 1.5. Later ones ask for
+	// compaction guidance with `acm hook --event PreCompact` instead.
+	ResumeNote string `json:"resume_note,omitempty"`
+	// RecoveryText is present once, in the first plan after a host compaction.
+	RecoveryText string `json:"recovery_text,omitempty"`
 }
 
 // BuildPlan converts ACM's assembled window into a bounded plugin contract.

@@ -14,6 +14,7 @@ const (
 	maxJSONNodes     = 10_000
 	acmArchivePrefix = "[Archived by acm:"
 	acmRecallPrefix  = "<acm-recall>"
+	acmRecoverPrefix = "<acm-recovery>"
 )
 
 // Policy is an immutable, validated capture policy.
@@ -96,7 +97,8 @@ func (policy *Policy) excludeMessage(message core.IngestMessage) bool {
 
 func syntheticContext(content string) bool {
 	trimmed := strings.TrimSpace(content)
-	return strings.HasPrefix(trimmed, acmArchivePrefix) || strings.HasPrefix(trimmed, acmRecallPrefix)
+	return strings.HasPrefix(trimmed, acmArchivePrefix) || strings.HasPrefix(trimmed, acmRecallPrefix) ||
+		strings.HasPrefix(trimmed, acmRecoverPrefix)
 }
 
 func (policy *Policy) redactMessage(message core.IngestMessage) (core.IngestMessage, bool) {
