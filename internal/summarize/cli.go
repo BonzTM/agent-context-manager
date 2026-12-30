@@ -124,13 +124,14 @@ func (c *CLISummarizer) call(ctx context.Context, prompt string) (string, error)
 
 // restoreDirectives appends explicit user rules that the model left out or
 // reworded, so that a rule survives verbatim whichever summarizer ran. When not
-// all of them fit, the newest are restored.
+// all of them fit, the newest are restored. A message that is kept whole only because
+// its language is not recognized is left to the model.
 func restoreDirectives(text string, in core.SummarizeInput) string {
 	budget := max(int(restoredShare*float64(in.TargetTokens)), minRestoredTokens)
 	present := foldSpace(text)
 	var restored []string
 	for _, item := range slices.Backward(readSources(in.Sources)) {
-		if item.kind != kindDirective || strings.Contains(present, foldSpace(item.text)) {
+		if !item.rule || strings.Contains(present, foldSpace(item.text)) {
 			continue
 		}
 		fitted, ok := item.fit(max(budget/2, minStatementTokens) * charsPerToken)
@@ -138,10 +139,12 @@ func restoreDirectives(text string, in core.SummarizeInput) string {
 			continue
 		}
 		line := "\n" + fitted.render()
-		if cost := countTokens(line); cost <= budget {
-			budget -= cost
-			restored = append(restored, line)
+		cost := countTokens(line)
+		if cost > budget {
+			break // an older rule must not stay without what may have replaced it
 		}
+		budget -= cost
+		restored = append(restored, line)
 	}
 	slices.Reverse(restored)
 	return text + strings.Join(restored, "")

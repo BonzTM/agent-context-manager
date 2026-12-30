@@ -141,7 +141,7 @@ func TestCLISummarizerDoesNotFallBackAfterCancellation(t *testing.T) {
 }
 
 func TestCLISummarizerRestoresDroppedDirectives(t *testing.T) {
-	const kept, dropped = "Always run the linter.", "Never push to main."
+	const kept, dropped = "Always run the linter.", "Always push to a branch."
 	s := Claude(func(context.Context, []string, string) (string, error) {
 		return "The user said: Always run  the linter. Work goes on.", nil
 	}, Deterministic{})

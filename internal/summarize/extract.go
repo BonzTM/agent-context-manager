@@ -18,7 +18,7 @@ const (
 	// minFooterTarget is the smallest budget that can spare tokens to report
 	// what was left out.
 	minFooterTarget = 100
-	footerReserve   = 30
+	footerReserve   = 36
 	// minStatementTokens is the length that a rule may have in any budget.
 	minStatementTokens = 40
 	// minUsefulTokens is the smallest budget a cut statement is still worth.
@@ -29,8 +29,8 @@ const (
 // filled, so that many statements of one kind cannot crowd out the others. What
 // a kind leaves unused passes to the next; a second pass spends the rest.
 var kindShare = [kindCount]float64{
-	kindDirective: 0.45, kindQuestion: 0.55, kindInstruction: 0.62, kindOpen: 0.70, kindError: 0.78,
-	kindDecision: 0.86, kindRequest: 0.92, kindToolCall: 0.96, kindNarrative: 0.99,
+	kindDirective: 0.55, kindQuestion: 0.63, kindInstruction: 0.69, kindOpen: 0.76, kindError: 0.83,
+	kindDecision: 0.89, kindRequest: 0.94, kindToolCall: 0.97, kindNarrative: 0.99,
 	kindAutomation: 1,
 }
 
@@ -129,24 +129,21 @@ func isAnswer(role core.Role, first statement) bool {
 }
 
 func replyNote(question statement) string {
-	text, _ := cutRunes(question.text, maxStatementRunes)
-	return fmt.Sprintf("[in reply to %s: %s]", question.label, text)
+	label, text := question.label, question.text
+	if fitted, ok := question.fit(maxStatementRunes); ok {
+		label, text = strings.TrimSpace(label+" "+fitted.cut), fitted.text
+	}
+	return fmt.Sprintf("[in reply to %s: %s]", label, text)
 }
 
 func (e *extraction) fill() {
-	byKind := make([][]int, kindCount)
-	for index := range e.statements {
-		item, ok := e.statements[index].fit(e.statementLimit(e.statements[index].kind))
-		if !ok {
-			continue // counted as elided
+	if e.cost(func(statement) bool { return true }) <= e.budget {
+		for index := range e.statements {
+			e.choose(index, e.statements[index].render())
 		}
-		e.statements[index] = item
-		byKind[item.kind] = append(byKind[item.kind], index)
+		return
 	}
-	// A later rule or decision can replace an earlier one, so the newest go first.
-	for _, kind := range []statementKind{kindDirective, kindInstruction, kindDecision} {
-		slices.Reverse(byKind[kind])
-	}
+	byKind := e.fitByKind()
 	for kind, indexes := range byKind {
 		e.take(indexes, int(kindShare[kind]*float64(e.budget)))
 	}
@@ -156,6 +153,45 @@ func (e *extraction) fill() {
 	if len(e.chosen) == 0 {
 		e.takeHead(byKind)
 	}
+}
+
+func (e *extraction) choose(index int, line string) {
+	e.chosen[index] = line
+	e.used += countTokens(line)
+}
+
+func (e *extraction) cost(counted func(statement) bool) int {
+	total := 0
+	for _, item := range e.statements {
+		if counted(item) {
+			total += countTokens(item.render())
+		}
+	}
+	return total
+}
+
+// fitByKind cuts overlong statements and returns the usable ones by kind, in the
+// order in which they are to be taken.
+func (e *extraction) fitByKind() [][]int {
+	isRule := func(item statement) bool { return item.kind == kindDirective || item.guarded }
+	// Rules and whole messages stay uncut when all of them fit their share.
+	roomy := e.cost(isRule) <= int(kindShare[kindDirective]*float64(e.budget))
+	byKind := make([][]int, kindCount)
+	for index, item := range e.statements {
+		if !isRule(item) || !roomy {
+			fitted, ok := item.fit(e.statementLimit(item.kind))
+			if !ok {
+				continue // counted as elided
+			}
+			e.statements[index] = fitted
+		}
+		byKind[item.kind] = append(byKind[item.kind], index)
+	}
+	// A later rule or decision can replace an earlier one, so the newest go first.
+	for _, kind := range []statementKind{kindDirective, kindInstruction, kindDecision} {
+		slices.Reverse(byKind[kind])
+	}
+	return byKind
 }
 
 // statementLimit is the longest text of one statement. Rules and questions may
@@ -178,11 +214,26 @@ func (e *extraction) take(indexes []int, limit int) {
 			continue
 		}
 		line := e.statements[index].render()
-		if cost := countTokens(line); e.used+cost <= limit {
-			e.chosen[index] = line
-			e.used += cost
+		cost := countTokens(line)
+		if e.used+cost > limit && e.statements[index].guarded {
+			line, cost = e.shorten(e.statements[index], limit-e.used)
+		}
+		if e.used+cost <= limit {
+			e.choose(index, line)
+			continue
+		}
+		if e.statements[index].kind == kindDirective {
+			return // an older rule must not stay without what may have replaced it
 		}
 	}
+}
+
+// shorten cuts a whole message to the tokens that are left.
+func (e *extraction) shorten(item statement, tokens int) (line string, cost int) {
+	const markerTokens = 14
+	cut, _ := item.fit(max(tokens-markerTokens, minUsefulTokens) * charsPerToken)
+	line = cut.render()
+	return line, countTokens(line)
 }
 
 // takeHead cuts the most important statement to fit when none fits whole, so
@@ -198,22 +249,21 @@ func (e *extraction) takeHead(byKind [][]int) {
 		if !ok {
 			continue
 		}
-		line := item.render()
-		e.chosen[indexes[0]] = line
-		e.used += countTokens(line)
+		e.choose(indexes[0], item.render())
 		return
 	}
 }
 
-// lines returns the chosen statements, most important kind first and in
-// conversation order within a kind.
+// lines returns the chosen statements: first what the user said, in the order it was
+// said, because a later message can take back an earlier one; then the rest, most
+// important kind first and in conversation order within a kind.
 func (e *extraction) lines() []string {
 	indexes := make([]int, 0, len(e.chosen))
 	for index := range e.chosen {
 		indexes = append(indexes, index)
 	}
 	slices.SortFunc(indexes, func(a, b int) int {
-		return cmp.Or(cmp.Compare(e.statements[a].kind, e.statements[b].kind), cmp.Compare(a, b))
+		return cmp.Or(cmp.Compare(e.statements[a].rank(), e.statements[b].rank()), cmp.Compare(a, b))
 	})
 	lines := make([]string, len(indexes))
 	for i, index := range indexes {
@@ -229,20 +279,28 @@ func (e *extraction) footer() string {
 	if missing == 0 {
 		return ""
 	}
-	directives, questions := 0, 0
+	messages, directives, questions := 0, 0, 0
 	for index, item := range e.statements {
 		if _, done := e.chosen[index]; done {
 			continue
 		}
-		switch item.kind {
-		case kindDirective:
+		switch {
+		case item.guarded:
+			messages++
+		case item.kind == kindDirective:
 			directives++
-		case kindQuestion:
+		case item.kind == kindQuestion:
 			questions++
-		default:
 		}
 	}
-	return fmt.Sprintf("[elided: %d statements, including %d directives and %d questions]", missing, directives, questions)
+	return fmt.Sprintf("[elided: %d statements, including %d whole user messages, %d directives and %d questions]", missing, messages, directives, questions)
+}
+
+func (s statement) rank() statementKind {
+	if s.spoken {
+		return kindDirective
+	}
+	return s.kind
 }
 
 func (s statement) render() string {
@@ -270,6 +328,9 @@ func (s statement) fit(limit int) (fitted statement, ok bool) {
 	}
 	if s.atomic {
 		return s, false
+	}
+	if s.guarded {
+		return s.cutMiddle(limit), true
 	}
 	if len(s.items) > 0 && utf8.RuneCountInString(s.lead) <= limit {
 		shown := 0
@@ -303,8 +364,8 @@ func references(sources []core.SummarySource, shown string, budget int) string {
 	var order []string
 	for _, source := range sources {
 		text := source.Content
-		if source.Automated() {
-			continue
+		if source.Automated() || isGuarded(source) {
+			continue // a bare path would say nothing about what the message says of it
 		}
 		if source.Role == core.RoleTool {
 			text, _ = splitToolContent(text)

@@ -25,12 +25,12 @@ func summarizeText(t *testing.T, target int, sources ...core.SummarySource) stri
 
 func TestDeterministicLabelsStatementsByRoleAndForm(t *testing.T) {
 	out := summarizeText(t, 600,
-		core.SummarySource{Role: core.RoleUser, Content: "Never push to main. Prefer small commits. Should we use SQLite or Postgres?"},
+		core.SummarySource{Role: core.RoleUser, Content: "Always push to a branch. Prefer small commits. Should we use SQLite or Postgres?"},
 		core.SummarySource{Role: core.RoleAssistant, Content: "We decided to keep cobra. I suspect the cache is stale. Is the schema final? The parser is in `internal/parse/lexer.go`."},
 		core.SummarySource{Role: core.RoleUser, Content: "Add a retry to the client"},
 	)
 	for _, want := range []string{
-		"- user directive: Never push to main.",
+		"- user directive: Always push to a branch.",
 		"- user instruction: Prefer small commits.",
 		"- user question: Should we use SQLite or Postgres?",
 		"- assistant decision: We decided to keep cobra.",
@@ -103,7 +103,7 @@ func TestDeterministicStaysInBudgetAndReportsElision(t *testing.T) {
 	sources := make([]core.SummarySource, 0, 400)
 	for i := range 200 {
 		sources = append(sources,
-			core.SummarySource{Role: core.RoleUser, Content: fmt.Sprintf("Never touch module %d. What about module %d?", i, i)},
+			core.SummarySource{Role: core.RoleUser, Content: fmt.Sprintf("Always check module %d. What about module %d?", i, i)},
 			core.SummarySource{Role: core.RoleAssistant, Content: fmt.Sprintf("Working on step %d with care.", i)})
 	}
 	for _, target := range []int{120, 600, 1000} {

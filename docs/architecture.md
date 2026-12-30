@@ -126,28 +126,43 @@ statements and selects whole statements for the token target. Every line is a
 verbatim piece of a message, apart from line breaks, with a label for who said it and what it is, for
 example `user directive`, `assistant question`, `assistant unresolved`, or
 `tool Bash error`. Doubt wins over certainty: a question or a hedged claim is
-never labeled as a decision. Statements are kept in this order: user directives,
-questions, softer user instructions, unresolved points, tool errors, decisions,
+never labeled as a decision. Statements are kept in this order: user directives
+and whole user messages, questions, softer user instructions, unresolved points, tool errors, decisions,
 other user requests, tool calls, other assistant text. Each kind has a share of
 the budget, so no kind crowds out the rest. Tool output is replaced by its size in
 lines and characters, next to the command and its first error lines. The last line
 counts what was left out.
 
-**A statement keeps what changes its meaning.** A prohibition without its list says
-the opposite, so these stay together as one statement:
+**A user message that could contradict itself is not taken apart.** A prohibition
+without its list says the opposite, and no word list recognizes every way to forbid,
+limit, or take back something. The summarizer therefore lifts single statements out of
+a user message only when it finds none of these signals:
 
-- a lead-in and its whole list, and a list with the sentence that judges it;
-- the lines of a wrapped sentence;
-- a sentence and the one that limits it, such as "Except on production.";
-- a question and its answer, also when the answer is the next message;
-- a prohibition and the code block, quotation, or section it introduces.
+- a negation, prohibition, exception, retraction, or judgement such as "wrong";
+- text that can govern other text by its position: words before a colon, a heading, a
+  quotation, or prose next to a list or code block;
+- a line or sentence without a known English word, or a letter of another script.
 
-When a rule contradicts an earlier one, the later one holds. A repeated statement
-therefore keeps its last place, and rules and decisions are selected newest first. A
-statement may use a third of the budget. A longer one is cut, with a marker before its
-text, for example `user directive [cut: 4 of 30 list items]`. A list that is judged only
-by the sentence after it is never cut, but left out and counted. The rules for
-grouping are heuristics for English prose; in doubt they join.
+Otherwise the message stays one block under the plain label `user`, never as a
+`directive`. It is kept whole when it fits. When it does not, its start and end are
+kept, with a marker before the text, for example
+`user [cut: 812 of 1500 chars missing]`. **The other labels recognize only English.** A
+rule in another language is kept as part of such a block.
+
+This costs retention: a rule in the middle of a long message with a signal is cut out
+with the middle. `acm grep` and `acm expand` still find it. A gap remains where prose
+governs other prose without any signal, for example "Ideas that broke production.
+Restart the host.".
+
+In all other messages, also those of the assistant, dependent text is grouped by
+heuristics: a list with its lead-in, wrapped lines, a sentence with the one that limits
+it, a question with its answer, and code or a quotation with its introduction.
+
+What the user said is listed in the order it was said, because a later message can take
+back an earlier one. A repeated statement keeps its last place, and rules and decisions
+are selected newest first. When not everything fits, a statement may use a third of the
+budget; a longer one is cut with a marker before its text. An assistant's list that is
+judged only by the sentence after it is never cut, but left out and counted.
 
 A user-role message with origin `automation` (a scheduled task, a background report,
 or another session) is labeled `automation` and reduced to one line. Its rules and
@@ -156,8 +171,8 @@ origin is treated like a person's message. A statement from a subagent names it,
 example `assistant decision (subagent a1b2)`. [Integrations](integrations.md)
 lists where each host's origin and subagent id come from.
 
-Limits: the labels come from English cue words. A rule stated as a plain fact, or
-in another language, is kept as ordinary text and has no priority. The Compaction
+Limits: the labels come from English cue words. A rule stated as a plain fact is kept
+as ordinary text and has no priority. The Compaction
 Cliff paper reports the same weakness for pattern-based classifiers. Directives
 that exceed the budget are left out and counted. acm has not measured downstream
 task success; the papers' results are not claims about acm.
