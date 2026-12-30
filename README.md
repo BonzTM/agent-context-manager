@@ -59,15 +59,44 @@ each project.
 
 ## How it works
 
+```mermaid
+flowchart TB
+    agent(["<b>You use your agent</b>"])
+    capture["<b>1. Capture</b><br/>Redact secrets,<br/>store messages"]
+
+    subgraph db["One local database per project"]
+        direction LR
+        messages[("<b>Messages</b><br/>full original text")]
+        summaries[("<b>Summaries</b><br/>short overview")]
+        messages -->|"2. Compact"| summaries
+        summaries -.->|"link back"| messages
+    end
+
+    auto["<b>3. Recall</b><br/>Automatic,<br/>through hooks"]
+    demand["<b>4. Recover</b><br/>On demand:<br/>acm expand"]
+    result(["<b>Your agent gets<br/>details back</b>"])
+
+    agent --> capture --> db
+    db --> auto --> result
+    db --> demand --> result
+
+    classDef host fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef step fill:#ede9fe,stroke:#7c3aed,color:#2e1065
+    classDef store fill:#dcfce7,stroke:#16a34a,color:#052e16
+    class agent,result host
+    class capture,auto,demand step
+    class messages,summaries store
+    style db fill:transparent,stroke:#16a34a,stroke-dasharray:5 5
 ```
-agent turn ──hook──▶ acm (capture)              ┌─ verbatim messages (lossless)
-                          │                      │
-                          ▼                      ▼
-              per-project .acm/acm.db ──▶  summary DAG  ◀── compaction (token budget)
-                          ▲                      │
-                          │                      ▼
-agent shell ──acm expand/grep──▶ recover ◀─ lossless pointers
-```
+
+1. **Capture:** Hooks send each message to `acm`. It redacts secrets, then stores the
+   original text.
+2. **Compact:** `acm` folds older messages into short summaries. Each summary links back
+   to its originals, which stay in the database.
+3. **Recall:** Hooks add relevant earlier statements to a prompt when the agent does not
+   have them.
+4. **Recover:** The agent runs `acm grep`, `acm describe` or `acm expand` in its shell to
+   read the original text.
 
 The binary is the single source of truth. Agents integrate through hooks
 (capture and recall injection) and recover detail through their existing shell
