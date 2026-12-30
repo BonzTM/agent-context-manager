@@ -187,21 +187,7 @@ func describeSQL(s string) (string, bool) {
 	if !strings.ContainsAny(s, ";(=*") && !strings.Contains(s, "\n") {
 		return "", false
 	}
-	kinds := map[string]int{}
-	statements := 0
-	for stmt := range strings.SplitSeq(s, ";") {
-		w := strings.ToUpper(firstWord(stmt))
-		if w == "" {
-			continue
-		}
-		if !sqlKeywords[w] {
-			// A non-SQL leading word mid-stream means this is prose that merely
-			// starts with a keyword, not a SQL script.
-			return "", false
-		}
-		kinds[w]++
-		statements++
-	}
+	kinds, statements := countSQLStatements(s)
 	if statements == 0 {
 		return "", false
 	}
@@ -221,6 +207,24 @@ func describeSQL(s string) (string, bool) {
 		desc += "; tables: " + strings.Join(tables, ", ")
 	}
 	return desc, true
+}
+
+// countSQLStatements counts the statements of a script by keyword. It returns
+// zero when a part does not start with one: then s is prose, not a script.
+func countSQLStatements(s string) (kinds map[string]int, statements int) {
+	kinds = map[string]int{}
+	for stmt := range strings.SplitSeq(s, ";") {
+		w := strings.ToUpper(firstWord(stmt))
+		if w == "" {
+			continue
+		}
+		if !sqlKeywords[w] {
+			return nil, 0
+		}
+		kinds[w]++
+		statements++
+	}
+	return kinds, statements
 }
 
 // --- Source code ---

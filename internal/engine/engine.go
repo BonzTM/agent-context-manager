@@ -177,26 +177,14 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 		if !archiveAll && windowTokens(w) <= soft {
 			break
 		}
-		protected := protectedSet(w, c.cfg.FreshTailMessages, c.cfg.FreshTailTokens)
-		if start, end, ok := findMessageBlock(w, protected, c.cfg.LeafChunkTokens); ok {
-			leaf, lErr := c.makeLeaf(ctx, conversationID, w[start:end], loaded, &res)
-			if lErr != nil {
-				return Result{}, lErr
-			}
-			w = replaceRange(w, start, end, leaf)
-			res.Leaves++
-			continue
+		reduced, ok, rErr := c.reduceWindow(ctx, conversationID, w, loaded, &res)
+		if rErr != nil {
+			return Result{}, rErr
 		}
-		if start, end, ok := condenseRun(w, c.cfg.CondenseFanout, c.cfg.MaxDepth, c.cfg.CondenseChunkTokens); ok {
-			cond, cErr := c.makeCondensed(ctx, conversationID, w[start:end], loaded, &res)
-			if cErr != nil {
-				return Result{}, cErr
-			}
-			w = replaceRange(w, start, end, cond)
-			res.Condensed++
-			continue
+		if !ok {
+			break // cannot reduce further without touching the fresh tail / max depth
 		}
-		break // cannot reduce further without touching the fresh tail / max depth
+		w = reduced
 	}
 
 	// Every hook that ends a turn runs a pass, and most change nothing.
@@ -215,6 +203,29 @@ func (c *Compactor) compactWindow(ctx context.Context, conversationID string, ar
 	c.logger.Debug("compacted", "conversation", conversationID, "archive_all", archiveAll,
 		"before", res.BeforeTokens, "after", res.AfterTokens, "leaves", res.Leaves, "condensed", res.Condensed)
 	return res, nil
+}
+
+// reduceWindow folds one block of messages into a leaf, or else one run of
+// summaries into a condensed summary. ok is false when nothing can be folded.
+func (c *Compactor) reduceWindow(ctx context.Context, conversationID string, w []windowItem, loaded *loadedMessages, res *Result) (reduced []windowItem, ok bool, err error) {
+	protected := protectedSet(w, c.cfg.FreshTailMessages, c.cfg.FreshTailTokens)
+	if start, end, found := findMessageBlock(w, protected, c.cfg.LeafChunkTokens); found {
+		leaf, lErr := c.makeLeaf(ctx, conversationID, w[start:end], loaded, res)
+		if lErr != nil {
+			return nil, false, lErr
+		}
+		res.Leaves++
+		return replaceRange(w, start, end, leaf), true, nil
+	}
+	if start, end, found := condenseRun(w, c.cfg.CondenseFanout, c.cfg.MaxDepth, c.cfg.CondenseChunkTokens); found {
+		condensed, cErr := c.makeCondensed(ctx, conversationID, w[start:end], loaded, res)
+		if cErr != nil {
+			return nil, false, cErr
+		}
+		res.Condensed++
+		return replaceRange(w, start, end, condensed), true, nil
+	}
+	return nil, false, nil
 }
 
 // buildWindow reconstructs the conversation's active window: the persisted

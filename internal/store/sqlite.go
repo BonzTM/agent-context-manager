@@ -59,14 +59,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, errors.New("store: empty database path")
 	}
 	if path != ":memory:" {
-		dir := filepath.Dir(path)
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return nil, fmt.Errorf("store: create db dir: %w", err)
-		}
-		if err := ensureSelfIgnore(dir); err != nil {
-			return nil, err
-		}
-		if err := secureDatabaseFile(path); err != nil {
+		if err := prepareDatabaseFile(path); err != nil {
 			return nil, err
 		}
 	}
@@ -97,6 +90,18 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		}
 	}
 	return &DB{sql: sqldb, path: path}, nil
+}
+
+// prepareDatabaseFile creates the state directory and an owner-only database file.
+func prepareDatabaseFile(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("store: create db dir: %w", err)
+	}
+	if err := ensureSelfIgnore(dir); err != nil {
+		return err
+	}
+	return secureDatabaseFile(path)
 }
 
 // pingUntilFree connects, retrying while the database is locked. SQLite does not
