@@ -12,7 +12,8 @@ They do not protect against:
 
 - the same user account, malware running as that user, or a host administrator;
 - raw-disk or snapshot access where the filesystem is not encrypted;
-- secrets already captured by an older ACM version or before a policy change;
+- secrets already captured by an older ACM version or before a policy change, until
+  you run `acm scrub`;
 - copies exported outside ACM; or
 - a lost, compromised, or unencrypted host backup.
 
@@ -97,8 +98,8 @@ Code, Codex and Antigravity (`acm hook`) and for OpenCode (`acm ingest`).
 
 Changing policy is prospective. Use `acm scrub` for secrets that are already
 stored. Use dry-run-first `acm prune` when older retained data must be removed;
-see [Session lifecycle](session-lifecycle.md) for pins, expansion gates,
-verified backups, and rollback.
+see [Session lifecycle](session-lifecycle.md) for pins, eligibility, verified
+backups, and rollback.
 
 ## Remove stored secrets
 
@@ -115,6 +116,8 @@ output states how long the final lock lasted.
 1. Run `acm scrub`. It changes no captured data and prints counts per table and
    class, never a value.
 2. Add false positives to `allow_values`, and run `acm scrub` again.
+   After an upgrade from acm 1.4 or earlier, run `acm rehome` first. It copies text
+   and leaves the old bytes in the source. See [Upgrading](upgrading.md).
 3. Make sure that the disk has free space of about twice the database size.
    SQLite needs it to rewrite the file. ACM checks this on Linux and macOS.
 4. Run `acm scrub --apply`. If it stops early, run it again; it continues after

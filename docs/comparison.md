@@ -1,68 +1,83 @@
 # How acm compares to other LCM implementations
 
-Several implementations of the [Lossless Context Management](https://papers.voltropy.com/LCM)
-model exist, each shaped by what its host agent allows. This page maps acm's
-surface against them so you can judge fit — and so acm's own claims stay honest.
+Several projects implement the
+[Lossless Context Management](https://papers.voltropy.com/LCM) model. Each one is
+shaped by what its host agent permits. This page shows where acm fits and where it
+is weaker.
 
-The implementations compared:
+| Project | What it is | Checked |
+|---|---|---|
+| **acm** | One Go binary for four host agents | this branch |
+| **volt** | The reference implementation of the paper: a complete coding agent (an OpenCode fork) with an embedded PostgreSQL store | July 2026 |
+| **lossless-claw** | An OpenClaw plugin (TypeScript) that replaces the compaction of OpenClaw | July 2026; changelog to 1.3 in December 2026 |
+| **lossless-claude/lcm** | A Node daemon with hooks and MCP tools. It started as a fork of lossless-claw | December 2026, [`c3c78dd`](https://github.com/lossless-claude/lcm/tree/c3c78dd0bacef74911da60bb3374294dfa91def6) |
+| **hermes-lcm** | A Hermes Agent plugin (Python) that owns the active window | July 2026 |
+| **opencode-lcm** | An OpenCode plugin (TypeScript) that rewrites the outgoing prompt, without a model | July 2026 |
 
-- **volt** — the paper's reference implementation: a full coding agent (an
-  OpenCode fork) whose engine owns the active context outright, backed by an
-  embedded PostgreSQL store.
-- **lossless-claw** — an OpenClaw context-engine plugin (TypeScript) that
-  replaces OpenClaw's compaction and owns window assembly, with a companion
-  operations TUI.
-- **hermes-lcm** — a Hermes Agent context-engine plugin (Python) that owns the
-  active window through the host's pluggable engine slot.
-- **opencode-lcm** — an OpenCode plugin (TypeScript) that rewrites the outgoing
-  prompt in place, with deterministic (no-LLM) summarization only.
+The columns with the date July 2026 were not checked again. They can be out of date.
+[voltropy/volt](https://github.com/voltropy/volt) has had no push since March 11, 2026
+(checked on December 29, 2026).
+
+[The December 2026 study](research/2026-12-lcm-comparison.md) compares lcm and
+acm 1.4.0 in detail. acm has changed since then; this page is current.
 
 ## Capability matrix
 
-| Capability | acm | volt | lossless-claw | hermes-lcm | opencode-lcm |
-|---|---|---|---|---|---|
-| Host agents | Claude Code, Codex, OpenCode | itself (own agent) | OpenClaw | Hermes | OpenCode |
-| Storage | per-project SQLite (`.acm/`) | embedded PostgreSQL | one global SQLite | one per-profile SQLite | per-project SQLite (`.lcm/`) |
-| Verbatim lossless store | ✅ | ✅ | ✅ | ✅ | ✅ (message/part level) |
-| Summary DAG (leaf + condensed) | ✅ | ✅ | ✅ | ✅ | ✅ (balanced tree, rebuilt) |
-| Two-threshold token budget | ✅ soft/hard | ✅ soft async / hard blocking | approximated (proactive + overflow) | ✅ (fraction + chunk floor) | ✗ (char/message counts) |
-| Protected fresh tail | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Escalating summarization (normal → aggressive → deterministic truncate) | ✅ | ✅ | ✅ | ✅ | ✗ (deterministic only) |
-| Deterministic summarizer as primary mode | ✅ | ✗ (L3 fallback only) | ✗ (L3 fallback only) | ✗ (L3 fallback only) | ✅ |
-| Active-window ownership | ✅ OpenCode transform; augment on Claude Code/Codex | ✅ full | ✅ full | ✅ full | ✅ in-place prompt rewrite |
-| Automatic recall injection on prompt | ✅ (all supported hosts) | ✗ (pull only) | ✗ (pull only) | ✗ (summaries in window) | ✅ (scope-escalating) |
-| Drill-down retrieval (grep/expand/describe) | ✅ shell commands | ✅ agent tools | ✅ agent tools | ✅ agent tools + slash cmds | ✅ agent tools |
-| Search covers summaries | ✅ | ✅ (grouped by summary) | ✅ | ✅ | ✅ |
-| Large-content offload | ✅ (token threshold, disk + type-aware exploration summaries) | ✅ (type-aware exploration summaries) | ✅ | ✗ (truncation only) | ✅ (artifact blobs, dedup, previews) |
-| LLM-synthesized `expand-query` | ✅ (`--synthesize`, cited msg ids, filter fallback) | ✗ | ✅ (sub-agent, grants) | ✅ (separate model/timeout) | ✗ |
-| Off-context batch map (`llm_map`) | ✅ (streaming, resumable, JSON Schema, read-only `agentic_map`) | ✅ (`agentic_map`, exactly-once item states) | ✗ | ✗ | ✗ |
-| Works with zero infrastructure (one binary, no host fork) | ✅ | ✗ | ✗ | ✗ | ✗ (needs OpenCode runtime) |
-| Multi-project routing from one install | ✅ | n/a | ✗ | ✗ | ✗ |
-| Operational hygiene (doctor, backup) | ✅ integrity + FTS parity check, `VACUUM INTO` backup | unspecified | ✅ rich (TUI, rotate, repair, transplant) | ✅ (doctor, clean, backup) | ✅ (doctor, retention, snapshots, GC) |
+`?` means that we did not check it.
 
-## Where acm deliberately differs
+| Capability | acm | volt | lossless-claw | lcm | hermes-lcm | opencode-lcm |
+|---|---|---|---|---|---|---|
+| Host agents | Claude Code, Codex, OpenCode, Antigravity | itself | OpenClaw | Claude Code, Codex, Oh My Pi; Copilot by skill only | Hermes | OpenCode |
+| Storage | SQLite for each project (`.acm/`) | embedded PostgreSQL | one global SQLite | SQLite for each project, under `~/.lossless-claude` | one SQLite for each profile | SQLite for each project (`.lcm/`) |
+| Linked git worktrees share history | ✅ one database | n/a | ? | partly: only promoted memory | ? | ? |
+| Background service | none | the agent itself | none, runs in the host | daemon | none, runs in the host | none, runs in the host |
+| Verbatim store and summary DAG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (balanced tree, rebuilt) |
+| Protected fresh tail | ✅ messages and tokens | ✅ | ✅ messages and tokens | ✅ messages | ✅ | ✅ |
+| Summaries without a model | ✅ default, verbatim extracts | fallback only | fallback only | ? | fallback only | ✅ only mode |
+| Regenerate old summaries in place | ✅ `compact --upgrade` | ? | ? | ? | ? | ? |
+| Control of the active window | OpenCode only | ✅ full | ✅ full | ✗ on Claude Code and Codex; Oh My Pi: ? | ✅ full | ✅ prompt rewrite |
+| Text returned after a host compaction | ✅ verbatim block; not on Antigravity | n/a, owns the window | n/a, owns the window | Codex: recent items and promoted memory. Claude Code: a saved `CLAUDE.md` | n/a, owns the window | n/a, owns the window |
+| Automatic recall for each prompt | ✅ | ✗ | ✗ | ✅ from promoted memories | ✗ | ✅ widens its scope |
+| Drill-down (grep, expand, describe) | shell commands | agent tools | agent tools | MCP tools and shell | agent tools | agent tools |
+| Curated long-term memory | ✗ | ? | ? | ✅ promotion and `lcm store` | ? | ? |
+| Large content moved out of the window | ✅ type-aware digest | ✅ type-aware digest | ✅ | ? | ✗ truncation | ✅ with previews |
+| `expand-query` answered by a model | ✅ `--synthesize` | ✗ | ✅ | ✗ | ✅ | ✗ |
+| Batch map outside the context | ✅ `acm map` | ✅ | ✗ | ✗ | ✗ | ✗ |
+| Redaction before storage | ✅ built-in rules and policy file | ? | ? | ✅ gitleaks rules and own patterns | ? | ? |
+| Redaction of data already stored | ✅ `acm scrub` | ? | ? | ✗ only a purge of the project | ? | ? |
+| Diagnosis and backup | ✅ `doctor`, `backup`, `rehome`, `prune` | ? | ✅ also a TUI | ✅ `doctor`, `diagnose` | ✅ | ✅ with snapshots |
 
-**Ownership where the host permits it.** Claude Code and Codex expose hooks and
-supplemental-context injection, not control of the live message array. On those
-hosts acm keeps a lossless side-record, pushes recall at prompt time, and offers
-drill-down through the existing shell tool. OpenCode exposes a message transform,
-so acm additionally replaces archived payloads with summary pointers while
-preserving the protected fresh tail.
+## Where acm differs on purpose
 
-**One binary, many agents, per-project state.** acm is the only implementation
-in this set that covers multiple unrelated host agents from one install, keeps
-each project's history in that project's own `.acm/` directory, and needs no
-runtime beyond the binary itself.
+- **No service.** acm is one static binary that hooks start. It has no daemon, no
+  listener and no network call of its own.
+- **Several hosts, one store.** Claude Code, Codex, OpenCode and Antigravity write to
+  the same project database. lcm also serves several hosts, but not OpenCode or
+  Antigravity.
+- **Control only where the host permits it.** On OpenCode, acm replaces old messages
+  with summaries. Claude Code, Codex and Antigravity do not permit that. There, acm
+  keeps a record beside the host and adds context through hooks.
+- **Verbatim before paraphrase.** The default summarizer selects original
+  statements. The recovery block after a compaction quotes them.
+- **Complete tool output.** Tool calls stay stored and searchable.
 
-**Push recall.** Surfacing relevant prior context into each new turn (the
-`<acm-recall>` block) is unique to acm and opencode-lcm in this set; the
-window-owning engines instead keep summaries permanently in context.
+## Known gaps
 
-## Known gaps against the references
-
-These are real deltas, tracked as roadmap items rather than claimed away:
-
-- **Retrieval remains lexical.** acm filters prompts to a bounded salient-term
-  query, obtains BM25 candidates, and reranks by coverage, current conversation,
-  role, recency, and payload size. It still lacks semantic embeddings, learned
-  ranking, and opencode-lcm's scope escalation.
+- **Recall quality.** Automatic recall is lexical and has no embeddings.
+  [Recall evaluation](recall-evaluation.md) publishes how often it injects something
+  useless, repeats itself or misses an answer. Read those numbers before you rely on
+  it.
+- **No long-term memory.** acm has no curated layer of decisions. It searches the
+  history itself.
+- **No window control outside OpenCode.** acm cannot reduce the context of the other
+  hosts.
+- **OpenCode window size.** The plugin does not report the window of the model, so
+  acm uses its default of 200,000 tokens.
+- **OpenCode reconnects.** Events that occur while the plugin reconnects are lost.
+- **Antigravity compaction.** The host documents no compaction event, so there is no
+  recovery block.
+- **Claude Code subagents.** Their tool calls and final message are stored, but not
+  the text in between.
+- **No database encryption.** See [ADR 2](adr/0002-defer-database-encryption.md).
+- **No measured effect on tasks.** We did not measure whether acm improves the result
+  of an agent.

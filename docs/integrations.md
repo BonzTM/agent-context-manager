@@ -4,8 +4,8 @@
 agent's own shell tool (for on-demand recovery). Run `acm init <agent>` in a
 project to generate the integration assets, then follow the printed steps.
 
-`acm init` never modifies your existing agent configuration. It writes snippets
-to `<project>/.acm/init/<agent>/` for you to review and merge, so nothing is
+Without `--global`, `acm init` never modifies your existing agent configuration. It
+writes snippets to `<project>/.acm/init/<agent>/` for you to review and merge, so nothing is
 overwritten.
 
 Two integration surfaces are common to all agents:
@@ -29,8 +29,7 @@ acm init <agent> --global            # install (act by default)
 The install is **safe and idempotent**: it parses your existing config, adds only
 acm's entries (preserving everything else), and re-running makes no further
 changes. It never overwrites a config it cannot parse. Use `--dry-run` to preview
-without writing. Because acm resolves the database from the working directory at
-hook time, one global install captures into whichever project you are working in,
+without writing. Because acm resolves the database from the directory of the session, one global install captures into whichever project you are working in,
 creating a `.acm/` directory on first use.
 
 What it installs per agent:
@@ -42,7 +41,8 @@ What it installs per agent:
 | OpenCode | `~/.config/opencode/plugins/acm/server.ts` — the plugin (OpenCode 2.x), auto-loaded (no `opencode.json` edit) | `~/.config/opencode/AGENTS.md` |
 | Antigravity | `~/.gemini/config/hooks.json` — named `"acm"` block with `PreInvocation`+`PostToolUse`+`Stop` hooks | `~/.gemini/AGENTS.md` |
 
-**After an upgrade, run the same command again.** It adds the hooks that the new
+**After an upgrade, run the same command again.** If you have databases from acm 1.4
+or earlier, follow [Upgrading](upgrading.md). It adds the hooks that the new
 version needs and leaves every other entry in its place. `acm doctor` reports a
 missing hook of Claude Code, Codex or Antigravity, and an OpenCode plugin that
 differs from the installed version.

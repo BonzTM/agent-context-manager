@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-07-09
+- Update 2026-12-29: `acm scrub` can now rewrite historical data. The decision stays.
 
 ## Context
 
