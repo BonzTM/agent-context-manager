@@ -83,9 +83,9 @@ func (s *SQLite) ClaimRecovery(ctx context.Context, claim core.RecoveryClaim) (c
 			return fmt.Errorf("store: mark recovery: %w", pErr)
 		}
 		for _, id := range claim.ItemIDs {
-			if _, pErr = tx.ExecContext(ctx, `INSERT OR IGNORE INTO recall_injections
-(conversation_id, item_id, epoch, event, injected_at) VALUES (?, ?, ?, ?, ?)`, claim.ConversationID, id, pending.Epoch, claim.Event, now); pErr != nil {
-				return fmt.Errorf("store: record injection: %w", pErr)
+			injection := core.RecallClaim{ConversationID: claim.ConversationID, Epoch: pending.Epoch, Event: claim.Event}
+			if _, pErr = recordInjection(ctx, tx, injection, id, now); pErr != nil {
+				return pErr
 			}
 		}
 		claimed = true
@@ -136,11 +136,14 @@ type rowReader interface {
 }
 
 func newestCompaction(ctx context.Context, db rowReader, conversationID string, completedOnly bool) (core.HostCompaction, error) {
+	return scanCompaction(db.QueryRowContext(ctx, "SELECT "+compactionColumns+` FROM host_compactions
+WHERE conversation_id = ? AND (completed_at <> '' OR NOT ?) ORDER BY epoch DESC LIMIT 1`, conversationID, completedOnly))
+}
+
+func scanCompaction(row rowScanner) (core.HostCompaction, error) {
 	var c core.HostCompaction
 	var completed, recovered string
-	err := db.QueryRowContext(ctx, "SELECT "+compactionColumns+` FROM host_compactions
-WHERE conversation_id = ? AND (completed_at <> '' OR NOT ?) ORDER BY epoch DESC LIMIT 1`, conversationID, completedOnly).
-		Scan(&c.ConversationID, &c.Epoch, &c.Trigger, &c.BoundarySeq, &c.Summary, &completed, &recovered)
+	err := row.Scan(&c.ConversationID, &c.Epoch, &c.Trigger, &c.BoundarySeq, &c.Summary, &completed, &recovered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, core.ErrNotFound
 	}

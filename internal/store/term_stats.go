@@ -69,7 +69,7 @@ func (s *SQLite) termFrequency(ctx context.Context, index, vocabulary, term stri
 	}
 	var count int64
 	if len(fields) == 1 {
-		err := s.db.QueryRowContext(ctx, "SELECT doc FROM temp."+vocabulary+" WHERE term = ?", foldTerm(fields[0])).Scan(&count)
+		err := s.db.QueryRowContext(ctx, "SELECT doc FROM temp."+vocabulary+" WHERE term = ?", core.FoldWord(fields[0])).Scan(&count)
 		if err == nil {
 			return count, nil
 		}

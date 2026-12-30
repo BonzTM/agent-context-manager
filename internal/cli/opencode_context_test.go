@@ -42,9 +42,7 @@ func TestOpenCodeContextArchivesRecallsAndIsIdempotent(t *testing.T) {
 	if fresh["oc-0"] || !fresh["oc-11"] {
 		t.Fatalf("fresh ids = %v, want old excluded and newest retained", first.FreshMessageIDs)
 	}
-	if !strings.Contains(first.RecallText, "[zircon]") ||
-		!strings.Contains(first.RecallText, "[deployment]") ||
-		!strings.Contains(first.RecallText, "[contract]") ||
+	if !strings.Contains(first.RecallText, "zircon deployment contract") ||
 		!strings.Contains(first.RecallText, "acm describe msg_") {
 		t.Fatalf("recall text missing archived match: %q", first.RecallText)
 	}

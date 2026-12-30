@@ -53,9 +53,9 @@ func newHookCmd(a *app) *cobra.Command {
 			"to it since the last hook, so text precedes the tool result that follows it.\n\n" +
 			"A failure never reaches the host: the command exits 0 and 'acm doctor' reports\n" +
 			"it. Only wrong flags are an error.\n\n" +
-			"Recall searches messages and summaries (OR over prompt terms) before the prompt\n" +
-			"is stored, excluding the current raw tail. Recall is best-effort: a search\n" +
-			"failure is recorded and never blocks capture.\n\n" +
+			"Recall runs after the capture. It injects at most 3 earlier statements that\n" +
+			"match the prompt well and that the host does not show already; usually it\n" +
+			"injects nothing. A failure is recorded and never blocks capture.\n\n" +
 			"After capturing a turn-ending event, the conversation is opportunistically\n" +
 			"compacted (deterministic summarizer, default budget) when it exceeds the soft\n" +
 			"token threshold, so the summary DAG builds as you work with no manual step.\n" +
@@ -75,7 +75,7 @@ func (options *hookOptions) bindFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.StringVar(&options.agentStr, "agent", "", "host agent: claude-code|codex|opencode|antigravity")
 	flags.StringVar(&options.event, "event", "", "hook event name (e.g. UserPromptSubmit, PreInvocation, PostToolUse, PreCompact, SessionStart, Stop)")
-	flags.IntVar(&options.recall, "recall", 5, "max recalled context items to inject on prompt events (0..10)")
+	flags.IntVar(&options.recall, "recall", agents.MaxRecallItems, "max recalled context items to inject on prompt events (0 disables recall; more than 3 counts as 3)")
 	flags.BoolVar(&options.noCompact, "no-compact", false, "skip opportunistic compaction after turn-ending events")
 }
 
@@ -123,12 +123,14 @@ func (options *hookOptions) handle(ctx context.Context, a *app, agent core.Agent
 		return "", hookFailure{stage: "store", err: err}
 	}
 	defer func() { _ = db.Close() }()
-	output, err := options.handleRecall(ctx, a, sq, agent, capture.IngestRequest)
-	if err != nil {
-		a.recordHookFailure(agent, options.event, hookFailure{stage: "recall", err: err})
+	// Recall comes second, so that it can never cost a message. It also needs the
+	// stored prompt: its origin can come from the transcript.
+	if err = options.persistCapture(ctx, a, sq, capture, receivedAt); err != nil {
+		return "", hookFailure{stage: "capture", err: err}
 	}
-	if pErr := options.persistCapture(ctx, a, sq, capture, receivedAt); pErr != nil {
-		return output, hookFailure{stage: "capture", err: pErr}
+	output, err := options.handleRecall(ctx, a, sq, capture)
+	if err != nil {
+		return "", hookFailure{stage: "recall", err: err}
 	}
 	return output, nil
 }
@@ -141,8 +143,8 @@ func (options *hookOptions) validateAndRead(stdin io.Reader, args []string) (cor
 	if options.event == "" {
 		return agent, nil, errors.New("hook: --event is required")
 	}
-	if options.recall < 0 || options.recall > agents.MaxRecallItems {
-		return agent, nil, fmt.Errorf("hook: --recall must be between 0 and %d", agents.MaxRecallItems)
+	if options.recall < 0 || options.recall > agents.MaxRecallFlag {
+		return agent, nil, fmt.Errorf("hook: --recall must be between 0 and %d", agents.MaxRecallFlag)
 	}
 	payload, err := hookPayload(stdin, args)
 	if err != nil {
@@ -151,19 +153,16 @@ func (options *hookOptions) validateAndRead(stdin io.Reader, args []string) (cor
 	return agent, payload, nil
 }
 
-func (options *hookOptions) handleRecall(ctx context.Context, a *app, sq *store.SQLite, agent core.Agent, request core.IngestRequest) (string, error) {
-	if !isRecallEvent(options.event) || len(request.Messages) == 0 || options.recall == 0 || a.policy.Mode(request.SessionID) == privacy.SessionIgnore {
+func (options *hookOptions) handleRecall(ctx context.Context, a *app, sq *store.SQLite, capture agents.HookCapture) (string, error) {
+	// A subagent gets its prompt from the main agent, which has the context.
+	if !isRecallEvent(options.event) || len(capture.Messages) == 0 || capture.FromSubagent || capture.Messages[0].Origin == core.OriginAutomation {
 		return "", nil
 	}
-	hits, err := automaticRecall(ctx, sq, agent, request.SessionID, request.Messages[0].Content, options.recall)
-	if err != nil {
+	block, err := a.recallForHook(ctx, sq, capture, options.event, options.recall)
+	if err != nil || block == "" {
 		return "", err
 	}
-	block := agents.RecallBlock(hits)
-	if block == "" {
-		return "", nil
-	}
-	output, err := agents.AdditionalContextJSONForAgent(agent, options.event, block)
+	output, err := agents.AdditionalContextJSONForAgent(capture.Agent, options.event, block)
 	return string(output), err
 }
 
@@ -192,15 +191,6 @@ func (options *hookOptions) persistCapture(ctx context.Context, a *app, sq *stor
 		a.logger.Warn("opportunistic compaction failed", "conversation", conversationID, "error", err)
 	}
 	return nil
-}
-
-func automaticRecall(ctx context.Context, sq *store.SQLite, agent core.Agent, sessionID, prompt string, limit int) ([]agents.RecallHit, error) {
-	cfg := engine.DefaultConfig()
-	return agents.AutomaticRecall(ctx, sq, agents.AutomaticRecallRequest{
-		Agent: agent, SessionID: sessionID, Prompt: prompt, Limit: limit,
-		FreshTailMessages: cfg.FreshTailMessages, FreshTailTokens: cfg.FreshTailTokens,
-		Now: clock.Now(),
-	})
 }
 
 func hookPayload(stdin io.Reader, args []string) ([]byte, error) {

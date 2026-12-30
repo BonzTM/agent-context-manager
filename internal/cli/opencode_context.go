@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/bonztm/agent-context-manager/internal/agents"
 	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/engine"
 	opencodectx "github.com/bonztm/agent-context-manager/internal/opencode"
@@ -92,36 +91,25 @@ func buildOpenCodeContextPlan(ctx context.Context, a *app, input openCodeContext
 			return opencodectx.Plan{}, fmt.Errorf("opencode-context: assemble: %w", err)
 		}
 	}
-	recall, err := openCodeRecall(ctx, sq, input, config)
-	if err != nil {
-		return opencodectx.Plan{}, err
-	}
 	externalIDs, err := activeExternalIDs(ctx, sq, items)
 	if err != nil {
 		return opencodectx.Plan{}, err
 	}
-	plan, err := opencodectx.BuildPlan(items, externalIDs, agents.RecallBlock(recall), config.FreshTailMessages)
-	if err != nil || mode != privacy.SessionCapture || len(input.LiveMessageIDs) == 0 {
+	plan, err := opencodectx.BuildPlan(items, externalIDs, "", config.FreshTailMessages)
+	if err != nil {
 		return plan, err
 	}
-	// Last, because a claimed recovery is not offered again.
-	plan.RecoveryText, err = a.recoverOpenCode(ctx, sq, input)
-	if err != nil {
-		a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recovery", err: err})
+	// After every step that can fail, because a claimed recovery is not offered again.
+	if mode == privacy.SessionCapture && len(input.LiveMessageIDs) > 0 {
+		if plan.RecoveryText, err = a.recoverOpenCode(ctx, sq, input); err != nil {
+			a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recovery", err: err})
+		}
+	}
+	// After the recovery, so that both never quote the same message.
+	if plan.RecallText, err = a.recallForOpenCode(ctx, sq, input, items); err != nil {
+		a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recall", err: err})
 	}
 	return plan, nil
-}
-
-func openCodeRecall(ctx context.Context, sq *store.SQLite, input openCodeContextInput, config engine.Config) ([]agents.RecallHit, error) {
-	hits, err := agents.AutomaticRecall(ctx, sq, agents.AutomaticRecallRequest{
-		Agent: core.AgentOpenCode, SessionID: input.SessionID, Prompt: input.Prompt,
-		Limit: 5, FreshTailMessages: config.FreshTailMessages,
-		FreshTailTokens: config.FreshTailTokens, Now: clock.Now(),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("opencode-context: recall: %w", err)
-	}
-	return hits, nil
 }
 
 func activeExternalIDs(ctx context.Context, sq *store.SQLite, items []engine.RenderedItem) (map[string]string, error) {
