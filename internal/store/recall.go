@@ -37,7 +37,7 @@ WHERE conversation_id = ? AND (completed_at <> '' OR recovered_at <> '') ORDER B
 }
 
 func (s *SQLite) latestPrompt(ctx context.Context, conversationID string) (core.Message, error) {
-	prompts, err := s.queryHits(ctx, "SELECT "+messageBodyColumns()+`, 0.0 FROM messages m
+	prompts, err := s.queryHits(ctx, "SELECT "+messageBodyColumns()+", 0.0"+fromMessages+`
 WHERE m.conversation_id = ? AND m.role = 'user' ORDER BY m.seq DESC LIMIT ?`, conversationID, recentPrompts)
 	if err != nil {
 		return core.Message{}, err
@@ -55,8 +55,8 @@ WHERE m.conversation_id = ? AND m.role = 'user' ORDER BY m.seq DESC LIMIT ?`, co
 // query that filters by agent_id in SQL.
 func (s *SQLite) TailStart(ctx context.Context, conversationID string, maxSeq int64, count int) (int64, error) {
 	var start int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(seq), 0) FROM (SELECT seq FROM messages
-WHERE conversation_id = ?1 AND (?2 = 0 OR seq <= ?2) AND agent_id = '' ORDER BY seq DESC LIMIT ?3)`,
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MIN(seq), 0) FROM (SELECT m.seq"+fromMessages+`
+WHERE m.conversation_id = ?1 AND (?2 = 0 OR m.seq <= ?2) AND `+metaAgentID+` = '' ORDER BY m.seq DESC LIMIT ?3)`,
 		conversationID, maxSeq, count).Scan(&start)
 	if err != nil {
 		return 0, fmt.Errorf("store: find start of tail: %w", err)
@@ -83,11 +83,11 @@ AND m.id NOT IN (SELECT value FROM json_each(?)) AND m.role <> 'tool' ORDER BY `
 	args := []any{expr, live.ConversationID, live.AfterSeq, string(live.Role), string(ids), q.Limit}
 	var hits []core.SearchHit
 	err = s.withLayout(ctx, func(layout SearchLayout) (err error) {
-		from := talkIndex + " CROSS JOIN message_docs d ON d.docid = " + talkIndex + ".rowid CROSS JOIN messages m ON m.id = d.message_id"
+		from := talkIndex + " CROSS JOIN message_docs d ON d.docid = " + talkIndex + ".rowid CROSS JOIN messages m ON m.id = d.message_id" + joinMeta
 		index := talkIndex
 		if layout == LayoutPending {
 			index = legacyIndex
-			from = legacyIndex + " CROSS JOIN messages m ON m.id = " + legacyIndex + ".message_id"
+			from = legacyIndex + " CROSS JOIN messages m ON m.id = " + legacyIndex + ".message_id" + joinMeta
 		}
 		hits, err = s.queryHits(ctx, "SELECT "+messageBodyColumns()+", "+index+".rank FROM "+from+
 			" WHERE "+index+outside+index+".rank LIMIT ?", args...)
