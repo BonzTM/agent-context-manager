@@ -28,7 +28,7 @@ store, the summary DAG, compaction, retrieval, and batch processing.
 **2. Per-agent adapters** — thin integration layers. They capture messages from
 each agent and inject recalled context. The degree of control varies by what each
 agent exposes: OpenCode permits deterministic ownership of the active window;
-Claude Code and Codex are augmented alongside their own context handling.
+Claude Code, Codex, and Antigravity are augmented alongside their own context handling.
 
 ## Components
 
@@ -88,7 +88,7 @@ the window a host reports for one session:
 
 | Host | Who owns the window | Effect of a reported window |
 |---|---|---|
-| OpenCode | acm | It becomes the budget. |
+| OpenCode | acm | It would become the budget. The plugin does not report one yet. |
 | Claude Code, Codex, Antigravity | the host | A smaller window lowers the budget. A larger one changes nothing. |
 
 On a host-owned window a larger budget would only delay the summaries that recall
@@ -174,7 +174,8 @@ deterministic nodes first. `acm compact --upgrade` regenerates existing nodes fr
 their original messages. The ID, coverage, and edges stay. The text, provenance,
 and search entry change in one transaction. Only a strictly higher quality replaces
 a node, so a deterministic summary never replaces a model summary. A node of
-unknown origin is replaced only by a model. A failed call leaves the node as it
+unknown origin is replaced only by a model. That includes nodes that acm 1.4 or earlier
+made with its truncation fallback, because their text has no fixed header. A failed call leaves the node as it
 was. One run tries a limited number of nodes, stops after three consecutive
 failures, and can be repeated until nothing remains.
 
@@ -231,7 +232,7 @@ measured result.
 
 `acm window` renders ACM's persisted, synthetic active view. OpenCode's message
 transform applies that view to the outgoing prompt and injects automatic recall.
-The Claude Code and Codex adapters cannot replace the host's live message array,
+The Claude Code, Codex, and Antigravity adapters cannot replace the host's live message array,
 so the view is diagnostic on those hosts; they receive supplemental recall.
 
 ### Off-context batch processing (`acm map`)
@@ -276,6 +277,11 @@ same bounded feedback/retry path as processor errors.
 | `summaries_fts` | Full-text index over summary content |
 | `context_items` | The ordered active window (messages + summary pointers) |
 | `large_files` | Offloaded payloads with exploration summaries |
+| `conversation_pins` | Conversations that `acm prune` never deletes |
+| `summary_expansions` | When each summary was last expanded, which `acm prune` counts as use |
+| `host_compactions` | One row for each compaction that a host ran, with its redacted summary |
+| `recall_injections` | Which stored items a recovery block quoted |
+| `meta` | State of the storage upgrade and of an interrupted scrub |
 
 Schema is managed with embedded, ordered migrations applied automatically when the
 database is opened.
@@ -341,7 +347,9 @@ duration.
 **Older versions.** Before the switch, acm 1.4 can use the database, and the triggers
 index its messages. After the switch its capture fails with `no such table:
 messages_fts`. The transaction rolls back, so nothing is damaged, but that message is
-not stored. Update every installed copy of acm before the upgrade.
+not stored. Update every installed copy of acm before the upgrade. A database without
+messages switches when the new version first opens it.
+[Upgrading](upgrading.md) has the complete procedure.
 
 **Erasing text.** Deleting an index row leaves its terms in the index until a merge, and
 FTS5 does not support `secure-delete` on contentless-delete tables. `acm scrub --apply`

@@ -132,7 +132,10 @@ acm --db sub/.acm/acm.db rehome --apply         # import a subdirectory's databa
   shows the new path. Summary text is not rewritten, so it can name the old one.
 - **Privacy.** Moved text is not filtered again by the target's policy.
 
-The command leaves empty source databases in place. It refuses to run when a
+The command leaves empty source databases in place. Their free pages still hold the
+old text, and moved offloaded files are deleted without being overwritten. Run
+`acm scrub --apply` on the source and the target afterwards; see
+[Upgrading](upgrading.md). `acm rehome` refuses to run when a
 database has tables or columns that this version of `acm` does not know.
 
 ## Project layout
@@ -143,8 +146,9 @@ All state lives under `<project>/.acm/`:
 .acm/
   .gitignore      Written on creation (`*`) so the directory self-excludes
   acm.db          SQLite database (created automatically)
-  backups/        Snapshots written by `acm backup`
+  backups/        Snapshots written by `acm backup` and `acm prune --apply`
   files/          Offloaded large-file payloads
+  hook-failures.jsonl  Failed hooks of recent days: time, host, event and step
   init/<agent>/   Integration assets written by `acm init`
 ```
 
@@ -216,6 +220,7 @@ from every directory above them up to `$HOME`. The most restrictive combination
 applies: redaction is on if any file leaves it on, all exclusions apply, and a
 value is allowed only if every file allows it. A directory without the file has
 no effect. With `--db` or `ACM_DB`, only the policy beside that database applies.
+This is also true for `acm --db <path> scrub`.
 Secret redaction defaults on even when the file is absent; the explicit
 `redact = false` setting is required to disable it. Session, tool, structured
 path, and content-class exclusions prevent matching messages from creating

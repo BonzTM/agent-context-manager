@@ -82,6 +82,10 @@ The output reports `attempted`, `upgraded`, `unchanged`, and `remaining`, and a 
 counts the calls that failed. Repeat the command to continue. Summary ids stay valid.
 The command exits with an error when three calls in a row fail.
 
+WARNING: With `--summarizer`, the command sends stored text to the provider of that
+model. Run [`acm scrub`](security-and-privacy.md#remove-stored-secrets) first if the
+database was made by acm 1.4 or earlier.
+
 ## Carry-over
 
 Seed a new session from the deepest available summary layer:

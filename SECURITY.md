@@ -20,7 +20,8 @@ reports promptly and will keep you informed as we investigate and remediate.
   else.
 - **Local storage.** All data is stored in a per-project `.acm/` directory.
   Treat its contents as sensitive — it contains verbatim conversation history,
-  which may include secrets that appeared in prompts or tool output.
+  which may include secrets that redaction did not recognize. Databases from
+  acm 1.4 and earlier need [`acm scrub`](docs/security-and-privacy.md#remove-stored-secrets).
 - **No bundled credentials.** `acm` holds no API keys. When configured to reuse a
   host agent's model, it relies on that agent's existing authentication.
 - **Subprocess execution.** When reusing an agent's model, `acm` executes the
