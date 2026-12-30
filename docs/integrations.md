@@ -11,7 +11,7 @@ overwritten.
 Two integration surfaces are common to all agents:
 
 - **Capture + recall** — a hook calls `acm hook` on each event. It stores the
-  turn and, on a user prompt, injects relevant recalled context.
+  turn and, on a user prompt, injects earlier statements when they are relevant.
 - **Drill-down** — the agent recovers compacted detail by running `acm expand`,
   `acm grep`, and `acm describe` through its shell tool. `acm init` writes an
   instruction block that documents these commands for the model.
@@ -154,6 +154,40 @@ Sources: [Claude Code hooks](https://code.claude.com/docs/en/hooks),
 [Codex hooks](https://learn.chatgpt.com/docs/hooks),
 [OpenCode plugin types](https://github.com/anomalyco/opencode/blob/dev/packages/plugin/src/promise/session.ts).
 The OpenCode event fields were read in the installed version 2.6.7.
+
+## Automatic recall
+
+After a prompt is stored, `acm` can add earlier statements of the project. It never
+adds what the model already has. That depends on the host:
+
+| Host | Counts as live | Repeats |
+|---|---|---|
+| Claude Code | the complete session; after a compaction, what followed it and the messages that the host kept | one injection for each item until the next compaction |
+| Codex | the same, and every user message of the session | the same |
+| OpenCode | the messages that `acm` has not archived, the current turn, and the active summaries | allowed, because the host drops the text after each request. A recovery block of the same turn is not repeated |
+| Antigravity | the complete session, because no compaction event exists | one injection for each item in a session |
+
+- **Kept messages.** Claude Code names them in its transcript. Without that entry, the
+  newest 8 messages of the main agent before the compaction count as live.
+- **Subagents.** Their messages in the current session count as live: the conclusion
+  reached the main agent as a tool result. Those of other sessions can be recalled. A
+  prompt inside a subagent gets no recall.
+- **Resumed sessions** keep their ID, and the host restores the conversation. They are
+  live like any other session, and earlier injections still count.
+- **Automation.** A Claude Code wrapper such as `<task-notification>`, and a prompt that
+  Codex or OpenCode reports as automated, get no recall. Codex reports it in the
+  transcript; when that line is late, the prompt counts as human.
+- **Privacy modes.** `ignore_sessions` gets no recall. `stateless_sessions` gets it, but
+  `acm` stores nothing and so cannot prevent a repeat.
+
+Known gaps:
+
+- No host names the parent of a forked session, so history that was copied into a fork
+  can be recalled.
+- OpenCode messages with provider-native replay data stay in the request although `acm`
+  has archived them, so recall can repeat one.
+- After a compaction by OpenCode itself, a message that `acm` has not archived still
+  counts as live.
 
 ## Hook failures
 

@@ -1,13 +1,9 @@
 # Recall evaluation
 
-`acm` has two checks for automatic recall. They answer different questions.
-
-| Check | Question | Path |
-|---|---|---|
-| [Replay evaluation](#replay-evaluation) | Does the model receive what it needs, and nothing else? | host events, the real binary, the real database |
-| [Ranking order](#ranking-order) | Does the ranking function keep its order? | hand-made candidates only |
-
-Only the replay evaluation says something about quality.
+The [replay evaluation](#replay-evaluation) asks whether the model receives what it
+needs, and nothing else. It uses host events, the real binary and a real database.
+The [rules and constants](#rules-and-constants) of recall have unit tests in
+`internal/agents`. Those tests say nothing about quality.
 
 ## Replay evaluation
 
@@ -25,81 +21,90 @@ make recall-eval RECALL_ARGS=-heldout    # also the held-out numbers; see the ru
 
 ### Result of the current build
 
-Build `1.4.0 (690d250)`. The gate fails on all five rules in both splits.
+The current build passes all five rules on the tune split and four of five on the
+held-out split. **It fails "needed facts found" on the held-out split.** The gate is
+therefore not enforced. The held-out split was graded once, after the last change of
+the rules, and nothing was tuned on it.
 
-| Rule | Future gate | Tune | Held-out |
-|---|---|---|---|
-| Live-context duplicates | 0 | 269 | 217 |
-| Repeats in one context window | 0 | 92 | 73 |
-| False injections | at most 5% | 20 of 32 (62.5%) | 10 of 25 (40.0%) |
-| Useful share of injected items | better than the baseline | 17 of 220 (7.7%) | 17 of 152 (11.2%) |
-| Needed facts found | better than the baseline | 20 of 35 (57.1%) | 18 of 27 (66.7%) |
+| Rule | Gate | Tune, 1.4.0 | Tune, now | Held-out, 1.4.0 | Held-out, now |
+|---|---|---|---|---|---|
+| Live-context duplicates | 0 | 269 | 0 | 217 | 0 |
+| Repeats in one context window | 0 | 92 | 0 | 73 | 0 |
+| False injections | at most 5% | 20 of 32 (62.5%) | 0 of 32 | 10 of 25 (40.0%) | 0 of 25 |
+| Useful share of injected items | better than 1.4.0 | 17 of 220 (7.7%) | 17 of 25 (68.0%) | 17 of 152 (11.2%) | 11 of 14 (78.6%) |
+| Needed facts found | better than 1.4.0 | 20 of 35 (57.1%) | 25 of 35 (71.4%) | 18 of 27 (66.7%) | **14 of 27 (51.9%), fails** |
 
-The three policies on the same histories, as counts for tune / held-out:
+"1.4.0" is build `690d250`, the recorded baseline.
 
-| Policy | Live duplicates | Repeats | False injections | Useful items | Facts found | Characters for each prompt |
-|---|---|---|---|---|---|---|
-| Inject nothing | 0 / 0 | 0 / 0 | 0 / 0 | none | 0 / 0 | 0 / 0 |
-| Current build | 269 / 217 | 92 / 73 | 20 / 10 | 17 / 17 | 20 / 18 | 1,370 / 1,482 |
-| Recency only | 0 / 0 | 640 / 450 | 32 / 25 | 1 / 0 | 1 / 0 | 1,034 / 933 |
+Results by category, tune / held-out:
 
-Results by category for the current build, tune / held-out:
+| Category | Useful items, 1.4.0 | Useful items, now | Facts found, 1.4.0 | Facts found, now |
+|---|---|---|---|---|
+| after_compaction | 1 of 20 / 1 of 12 | 2 of 2 / 2 of 2 | 2 of 7 / 2 of 5 | 7 of 7 / 3 of 5 |
+| automation | 0 of 30 / 0 of 25 | none | – | – |
+| earlier_session | 8 of 39 / 3 of 11 | 9 of 11 / 3 of 4 | 9 of 10 / 3 of 3 | 9 of 10 / 3 of 3 |
+| lexical_gap | 0 of 3 / 0 of 10 | none | expected misses: 1 of 2 / 1 of 3 | 0 of 2 / 1 of 3 |
+| live_context | 0 of 13 / 0 of 7 | none | – | – |
+| no_need | 0 of 35 / 0 of 6 | none | – | – |
+| paraphrase | 2 of 11 / 3 of 18 | 0 of 0 / 2 of 2 | 3 of 4 / 3 of 4 | 1 of 4 / 2 of 4 |
+| rare_identifier | 1 of 13 / 2 of 14 | 3 of 3 / 1 of 2 | 1 of 3 / 2 of 3 | 3 of 3 / 1 of 3 |
+| repeated_topic | 3 of 11 / 4 of 20 | 1 of 1 / 1 of 1 | 3 of 3 / 4 of 4 | 3 of 3 / 2 of 4 |
+| resumed_session | 0 of 10 / 0 of 6 | none | 0 of 1 / 0 of 2 | 0 of 1 / 1 of 2 |
+| reversed_decision | 0 of 14 / 2 of 20 | 2 of 4 / 2 of 3 | 0 of 3 / 2 of 4 | 2 of 3 / 2 of 4 |
+| tool_only | 2 of 21 / 2 of 3 | 0 of 4 / none | 2 of 4 / 2 of 2 | 0 of 4 / 0 of 2 |
 
-| Category | Prompts | False injections | Useful items | Facts found | Cut | Live duplicates | Repeats |
-|---|---|---|---|---|---|---|---|
-| after_compaction | 7 / 5 | – | 1 of 20 / 1 of 12 | 2 of 7 / 2 of 5 | 0 / 0 | 0 / 0 | 3 / 0 |
-| automation | 6 / 5 | 6 of 6 / 5 of 5 | 0 of 30 / 0 of 25 | – | – | 16 / 10 | 18 / 9 |
-| earlier_session | 10 / 3 | – | 8 of 39 / 3 of 11 | 9 of 10 / 3 of 3 | 1 / 0 | 6 / 3 | 3 / 2 |
-| lexical_gap | 2 / 3 | – | 0 of 3 / 0 of 10 | expected misses: 1 of 2 / 1 of 3 | 0 / 0 | 0 / 1 | 1 / 3 |
-| live_context | 5 / 3 | 4 of 5 / 2 of 3 | 0 of 13 / 0 of 7 | – | – | 8 / 7 | 1 / 0 |
-| no_need | 20 / 17 | 9 of 20 / 3 of 17 | 0 of 35 / 0 of 6 | – | – | 0 / 0 | 8 / 1 |
-| paraphrase | 4 / 4 | – | 2 of 11 / 3 of 18 | 3 of 4 / 3 of 4 | 0 / 0 | 5 / 0 | 1 / 4 |
-| rare_identifier | 3 / 3 | – | 1 of 13 / 2 of 14 | 1 of 3 / 2 of 3 | 2 / 0 | 0 / 1 | 1 / 1 |
-| repeated_topic | 3 / 4 | – | 3 of 11 / 4 of 20 | 3 of 3 / 4 of 4 | 0 / 0 | 6 / 7 | 4 / 4 |
-| resumed_session | 2 / 2 | 1 of 1 / – | 0 of 10 / 0 of 6 | 0 of 1 / 0 of 2 | 1 / 0 | 4 / 0 | 2 / 1 |
-| reversed_decision | 3 / 4 | – | 0 of 14 / 2 of 20 | 0 of 3 / 2 of 4 | 1 / 2 | 1 / 0 | 0 / 0 |
-| tool_only | 5 / 2 | – | 2 of 21 / 2 of 3 | 2 of 4 / 2 of 2 | 2 / 0 | 0 / 0 | 2 / 1 |
-| background (no label) | 144 / 120 | – | – | – | – | 223 / 188 | 48 / 47 |
+The current build cut no answer. It showed no replaced decision in the tune split
+and one in the held-out split; 1.4.0 showed two in each.
 
-In `reversed_decision` the build showed the old decision twice in each split. One
-`tool_only` prompt of the tune split is an expected miss and was not found.
+What the numbers show:
+
+- **Precision is the gain.** Recall no longer repeats, no longer echoes the live
+  context, and stays silent when a prompt needs nothing.
+- **Coverage is the cost.** A strict floor misses facts that 1.4.0 found by injecting
+  five items for almost every prompt.
+- **Tool output is out of reach by design.** Recall never injects it, so 4 of the 35
+  and 2 of the 27 needed facts cannot be found. They stay in the count.
+- **Facts after a compaction** also come from the
+  [recovery block](integrations.md#recovery-after-a-host-compaction), not from recall
+  alone.
 
 Recovery evidence directly after a compaction, tune / held-out:
 
 | Evidence | Total | The host keeps | `acm` adds |
 |---|---|---|---|
-| Request | 5 / 3 | 1 / 1 | 0 / 1 |
-| Constraint | 5 / 3 | 1 / 1 | 0 / 0 |
-| Resolution | 3 / 4 | 0 / 0 | 0 / 0 |
-| Identifier | 4 / 2 | 0 / 0 | 0 / 0 |
-| Failed attempt | 3 / 4 | 0 / 0 | 0 / 0 |
-| Open question | 2 / 3 | 0 / 0 | 0 / 0 |
+| Request | 5 / 3 | 1 / 1 | 2 / 2 |
+| Constraint | 5 / 3 | 1 / 1 | 2 / 2 |
+| Resolution | 3 / 4 | 0 / 0 | 2 / 2 |
+| Identifier | 4 / 2 | 0 / 0 | 3 / 0 |
+| Failed attempt | 3 / 4 | 0 / 0 | 3 / 2 |
+| Open question | 2 / 3 | 0 / 0 | 2 / 1 |
 
-`acm` 1.4.0 ignores `PreCompact`, `PostCompact` and `SessionStart`. The one added
-item comes from the context plan of OpenCode. "The host keeps" follows from the
-synthetic summaries, so it does not measure a host.
+"The host keeps" follows from the synthetic summaries, so it does not measure a host.
 
-The 95th percentile of the process time was 64 ms (Claude Code), 29 ms (Codex) and
-9 ms (Antigravity) for a prompt, and 17 ms for an OpenCode plan. The databases are
-small and several scenarios run at once. The value changed between 37 and 89 ms on
-one machine, so no rule reads it. It says nothing about a 500 MB database.
+### Latency
 
-What the numbers show:
+Time of one `UserPromptSubmit` process on a synthetic database of 517 MB with 54,038
+messages, 60 prompts for each row, warm page cache, one machine:
 
-- **Live context.** Recall excludes only the newest non-tool messages of the
-  session (8 messages and 4,000 tokens). Older live messages and all live tool
-  output come back.
-- **Repeats.** Nothing remembers what was injected.
-- **False injections.** Two common words are enough to inject five items. Each task
-  notification does that.
-- **Cut answers.** A snippet has 12 words. It often names the topic and ends before
-  the answer.
+| Prompt | p95, upgraded storage | p95, upgrade pending |
+|---|---|---|
+| Recall off | 5 ms | 6 ms |
+| 6 words of medium frequency | 20 ms | 54 ms |
+| 12 words, 6 of them very common | 21 ms | 30 ms |
+| 2 rare and 3 common words | 13 ms | 32 ms |
+| 6 words, session with 900 live messages | 17 ms | 40 ms |
+| 12 very common words | 30 ms | 215 ms |
+
+The last row while the upgrade is pending is over the budget of 50 ms, and the second
+row is slightly over it. The old index also holds tool output, so common words have
+long lists there. `acm storage upgrade` ends that state.
 
 ### The gate
 
 The thresholds are data in `internal/recalleval/testdata/gate.json`.
 
-- `"enforce": false` records the result. The test then **expects the gate to fail**.
+- `"enforce": false` records the result. It is the current value, because the
+  held-out split fails one rule. The test then **expects the gate to fail**.
 - A build that passes the gate fails the test with an instruction to set
   `"enforce": true`. That is the only switch.
 - With `"enforce": true` each failed rule fails `make verify`.
@@ -187,28 +192,46 @@ host cuts it. The adapter for OpenCode repeats `applyPlan` of
   needs an exported entry point that accepts a `core.Clock`.
 - No model reads the text. The evaluation measures what arrives, not what helps.
 
-## Ranking order
+## Rules and constants
 
-`TestRecallCorpusBaseline` ranks the fixed candidates of
-`internal/agents/testdata/recall_corpus.json` with a fixed clock and compares the
-exact order. It never calls the store or the hook. Its Recall@k and MRR of 1.000
-describe the fixture and are no quality result.
+Recall works in this order. Any step can end with "inject nothing".
 
-```sh
-go test ./internal/agents -run TestRecallCorpusBaseline -count=1 -v
-```
+1. Skip a prompt of automation, a prompt of a subagent, and a prompt with fewer than
+   two search terms and no identifier.
+2. Search what people and models said. Leave out tool output and everything the
+   [host still shows](integrations.md#automatic-recall).
+3. Drop text that consists of questions only. It repeats the words of the prompt and
+   holds no answer.
+4. Take the passage of each message that matches best. The score belongs to the text
+   that is shown, so a long message has no advantage.
+5. Apply the relevance floor. Then rank by the matched share of the term weight.
+6. Drop a statement when the user said something later that matches the same words.
+   Drop repeats, copies, and a summary together with its own source.
+7. Inject the rest, oldest first.
 
-The production path is bounded:
+The term weight is the inverse document frequency of BM25. Words are whole tokens of
+the full-text index, without case and Latin accents.
 
-- prompt extraction keeps at most 12 distinct salient terms;
-- the default five-item recall searches at most 40 messages and 10 summaries;
-- all flag values cap combined candidates at 50 and injected results at 10;
-- at most two injected results can be summaries;
-- each injected snippet is capped at 300 runes; and
-- fresh-tail detection reads at most 4,096 small identity/token rows and excludes
-  the current conversation's protected non-tool messages before ranking.
+The constants were tuned on the tune split only. "Facts" and "useful" are results on
+that split with one change; the build itself has 25 facts and 17 of 25 useful items.
 
-Summary candidates include both nodes referenced by the active window and
-historical DAG nodes. Active status is a deterministic ranking signal, not a
-search filter. Message hits show `acm describe <msg-id>` guidance; summary hits
-show `acm expand <sum-id>` guidance.
+| Constant | Value | Reason |
+|---|---|---|
+| `minRecallCoverage` | 0.45 | 0.40: 24 facts, 16 of 28 useful. 0.50: 22 facts, 14 of 20 |
+| `minRecallTerms` | 2 | One common word proves nothing. One term gives 26 facts, but in a large history it matches almost anything |
+| `absentFactor` | 0.5 | A word that the history lacks can be another name for a known subject. 1.0: 21 facts. 0.35: 24 facts |
+| question focus | on | The sentences around a question describe the work. Without it: 23 facts |
+| `relativeFloor` | 0.5 | 0.7: 23 facts. 0.4: no change |
+| `maxRareMessages` | 3 | From the specification; the tune split does not test it |
+| `MaxRecallItems` | 3 | 2: 24 facts. 5: no new fact, one more useless item |
+| `maxPassageRunes` | 350 | Three passages, their commands and the wrapper fit into 1,500 characters. 250 and 600 give the same result |
+| superseding | later user statement | Off: 2 replaced decisions are shown. Any role: 24 facts, because a remark of the assistant hides a decision |
+| `automationFactor` | 0.5 | From the specification. An automated message needs 90% of the weight, and only counts when nobody else said anything |
+| `conversationBonus`, `recencyBonus` | 0.05 | They only order similar matches. The replay cannot test age, see [Limits](#limits) |
+| `identifierBonus` | 0.25 | An exact name goes before a match of ordinary words |
+| `maxPostings` | 6,000 | It bounds the time of a search. In the 517 MB database it lowered 12 very common words from 76 ms to 30 ms (p95) |
+| candidates | 40 messages, 10 summaries, 20 live | They bound the work after the search |
+
+Two ideas were tested and rejected. Matching singular and plural forms found no new
+fact. A search of the tool output for a pointer would read the largest index on each
+prompt, and the pointer would not show the fact; `acm grep` finds it on request.

@@ -220,13 +220,14 @@ The agent recovers detail through its normal shell tool:
 - `acm describe` — metadata and content for any message, summary, or offloaded
   file.
 
-Relevant prior context is also surfaced automatically into new turns by the
-capture/recall hook. It extracts a bounded set of salient prompt terms, obtains
-bounded BM25 message and summary candidates, excludes the current protected
-raw tail, then reranks them by lexical coverage, current conversation, role,
-recency, active-summary status, source order, and payload size. Low-signal
-prompts inject no recall block. A fixed-clock fixture corpus gates exact top-k,
-Recall@k, MRR, and deterministic ordering.
+The prompt hook can also add earlier statements to a new turn. Its normal result is
+nothing. It runs after the capture, searches messages and summaries but no tool
+output, and leaves out what the host still shows. A candidate needs two matching
+words with enough weight, or one rare identifier. At most three statements and 1,500
+characters are injected, and `recall_injections` keeps a context window from getting
+the same one twice. A failure is recorded and costs only the recall. See
+[Recall evaluation](recall-evaluation.md#rules-and-constants) for the rules and the
+measured result.
 
 `acm window` renders ACM's persisted, synthetic active view. OpenCode's message
 transform applies that view to the outgoing prompt and injects automatic recall.
