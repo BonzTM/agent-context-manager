@@ -162,7 +162,10 @@ failure never stops or disturbs the host. It writes the cause to stderr and adds
 the time, host, event and step to `.acm/hook-failures.jsonl`. That file holds no
 error text and no payload, and stays below about 64 KB. `acm doctor` warns about
 failures of the last 7 days. Wrong flags and an unreadable `.acm-policy.toml` still
-exit 1; a host treats that as a non-blocking error.
+exit 1; a host treats that as a non-blocking error. `acm hook` never exits 2, not
+even for wrong flags. With that status, a hook blocks the prompt or keeps the agent
+from stopping ([Claude Code](https://code.claude.com/docs/en/hooks),
+[Codex](https://learn.chatgpt.com/docs/hooks)). A panic also exits 1.
 
 ---
 
@@ -262,7 +265,8 @@ in that directory:
   succeeds or fails. Prompts that OpenCode generates are captured with origin
   `automation`. Ingestion is serialized and idempotent. The stream is not
   replayed after a disconnect, so events emitted while the plugin reconnects are
-  not captured.
+  not captured. The plugin and the binary can have different versions: `acm
+  ingest` stores a message that has unknown members, and warns on stderr.
 - **Active window.** Before each model request, the session `context` hook
   requests a bounded, versioned plan from `acm opencode-context`. The binary
   archives messages outside the protected count-and-token tail, assembles active
