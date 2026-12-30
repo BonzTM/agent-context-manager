@@ -16,6 +16,7 @@ type HostCompaction struct {
 // RecoveryClaim marks the pending compaction as recovered with these items.
 type RecoveryClaim struct {
 	ConversationID string
+	Epoch          int64 // the only compaction to claim; zero means the pending one
 	Event          string
 	ItemIDs        []string
 	// CompletedOnly refuses to recover a compaction the host has not reported as
@@ -30,6 +31,7 @@ type RecoveryItem struct {
 	ExternalID string
 	Seq        int64
 	Text       string
+	Origin     Origin
 }
 
 // RecoveryTool is a stored tool call, with only the start of its input and output.
@@ -44,11 +46,10 @@ type RecoveryTool struct {
 
 // RecoveryCandidates are the main agent's recent messages, newest first.
 type RecoveryCandidates struct {
-	Prompts []RecoveryItem
-	// PromptsUnknown is true when no prompt is known to be human, so Prompts
-	// holds those of unknown origin. Automation is never among them.
-	PromptsUnknown bool
-	Statements     []RecoveryItem
-	Tools          []RecoveryTool
-	SummaryIDs     []string
+	// Prompts are human or of unknown origin, as each item says. Selecting only
+	// the human ones would present an old request as the latest.
+	Prompts    []RecoveryItem
+	Statements []RecoveryItem
+	Tools      []RecoveryTool
+	SummaryIDs []string
 }

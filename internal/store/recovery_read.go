@@ -26,15 +26,8 @@ const recoveryText = `CASE WHEN length(content) > 20000 THEN substr(content, 1, 
 func (s *SQLite) RecoveryCandidates(ctx context.Context, conversationID string, maxSeq int64) (core.RecoveryCandidates, error) {
 	var out core.RecoveryCandidates
 	var err error
-	for _, origin := range []core.Origin{core.OriginHuman, core.OriginUnknown} {
-		out.PromptsUnknown = origin == core.OriginUnknown
-		out.Prompts, err = s.recoveryItems(ctx, "m.role = 'user' AND "+metaOrigin+" = ?", recoveryPrompts, conversationID, maxSeq, string(origin))
-		if err != nil {
-			return out, err
-		}
-		if len(out.Prompts) > 0 {
-			break
-		}
+	if out.Prompts, err = s.recoveryItems(ctx, "m.role = 'user' AND "+metaOrigin+" <> ?", recoveryPrompts, conversationID, maxSeq, string(core.OriginAutomation)); err != nil {
+		return out, err
 	}
 	if out.Statements, err = s.recoveryItems(ctx, "m.role = ?", recoveryStatements, conversationID, maxSeq, string(core.RoleAssistant)); err != nil {
 		return out, err
@@ -49,7 +42,7 @@ WHERE conversation_id = ? AND item_type = ? ORDER BY ordinal DESC LIMIT ?`, conv
 
 func (s *SQLite) recoveryItems(ctx context.Context, filter string, limit int, conversationID string, maxSeq int64, value string) ([]core.RecoveryItem, error) {
 	//nolint:gosec // G202: filter is one of the literals in RecoveryCandidates.
-	rows, err := s.db.QueryContext(ctx, "SELECT m.id, m.external_id, m.seq, "+recoveryText+fromMessages+`
+	rows, err := s.db.QueryContext(ctx, "SELECT m.id, m.external_id, m.seq, "+recoveryText+", "+metaOrigin+fromMessages+`
 WHERE m.conversation_id = ?1 AND (?2 = 0 OR m.seq <= ?2) AND `+metaAgentID+` = '' AND `+filter+" ORDER BY m.seq DESC LIMIT ?", conversationID, maxSeq, value, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: list recovery messages: %w", err)
@@ -58,7 +51,7 @@ WHERE m.conversation_id = ?1 AND (?2 = 0 OR m.seq <= ?2) AND `+metaAgentID+` = '
 	items := make([]core.RecoveryItem, 0, limit)
 	for rows.Next() {
 		var item core.RecoveryItem
-		if err := rows.Scan(&item.ID, &item.ExternalID, &item.Seq, &item.Text); err != nil {
+		if err := rows.Scan(&item.ID, &item.ExternalID, &item.Seq, &item.Text, &item.Origin); err != nil {
 			return nil, fmt.Errorf("store: scan recovery message: %w", err)
 		}
 		items = append(items, item)

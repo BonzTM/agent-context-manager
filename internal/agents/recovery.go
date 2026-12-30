@@ -110,19 +110,17 @@ func BuildRecovery(agent core.Agent, candidates core.RecoveryCandidates, live Li
 	total := b.free
 	share := func(percent int) { b.allowance += total * percent / 100 }
 
-	prompts := slices.DeleteFunc(slices.Clone(candidates.Prompts), func(item core.RecoveryItem) bool { return isCompactCommand(item.Text) })
+	prompts := slices.DeleteFunc(slices.Clone(candidates.Prompts), func(item core.RecoveryItem) bool {
+		return isCompactCommand(item.Text) || isAutomation(item.Origin, item.Text)
+	})
 	share(b.profile.request)
-	request, rest := b.request(prompts, candidates.PromptsUnknown, live)
+	request, rest := b.request(prompts, live)
 	share(b.profile.prose)
-	prose := b.quotes("Earlier assistant statements, oldest first:", withoutLive(candidates.Statements, live, tailStart(candidates, live)), 0)
+	prose := b.quotes("Earlier assistant statements, oldest first:", withoutLive(candidates.Statements, live, tailStart(candidates, live)), false)
 	share(b.profile.tools)
 	tools := b.tools(agent, candidates.Tools, live)
 	share(b.profile.prompts)
-	label := "Earlier user messages, oldest first:"
-	if candidates.PromptsUnknown {
-		label = "Earlier prompts of unknown origin, oldest first:"
-	}
-	earlier := b.quotes(label, withoutLive(rest, live, 0), maxPromptRunes)
+	earlier := b.quotes("Earlier user messages, oldest first:", withoutLive(rest, live, 0), true)
 	share(b.profile.last)
 	pointers := b.pointers(candidates.SummaryIDs)
 
@@ -144,6 +142,7 @@ type recoveryBuilder struct {
 	allowance int         // what the sections so far may still spend
 	free      int
 	items     []string
+	latest    int64 // seq of the quoted latest request, or 0
 }
 
 // cost includes the line break that joins text to the rest.
@@ -160,7 +159,7 @@ func (b *recoveryBuilder) spend(text string) {
 
 // request quotes the latest prompt. It is shown although the host's summary may
 // repeat it, because a paraphrase does not say which request came last.
-func (b *recoveryBuilder) request(prompts []core.RecoveryItem, unknown bool, live LiveContext) (string, []core.RecoveryItem) {
+func (b *recoveryBuilder) request(prompts []core.RecoveryItem, live LiveContext) (string, []core.RecoveryItem) {
 	if len(prompts) == 0 {
 		return "", nil
 	}
@@ -169,7 +168,7 @@ func (b *recoveryBuilder) request(prompts []core.RecoveryItem, unknown bool, liv
 		return "", rest
 	}
 	label := "Latest user request before the compaction ["
-	if unknown {
+	if latest.Origin != core.OriginHuman {
 		label = "Latest prompt before the compaction, origin unknown ["
 	}
 	line, ok := b.fitText(label+latest.ID+"]: ", latest, 0)
@@ -177,6 +176,7 @@ func (b *recoveryBuilder) request(prompts []core.RecoveryItem, unknown bool, liv
 		return "", rest
 	}
 	b.add(line, latest.ID)
+	b.latest = latest.Seq
 	b.known = append(b.known, newReferences([]string{latest.Text})...)
 	return line, rest
 }
@@ -186,37 +186,79 @@ func (b *recoveryBuilder) add(line, id string) {
 	b.items = append(b.items, id)
 }
 
-// quotes selects items newest first and lists them oldest first. With cutAbove,
-// a longer item loses its middle; without it, an item that does not fit is left
-// out, so that every quote is complete.
-func (b *recoveryBuilder) quotes(label string, items []core.RecoveryItem, cutAbove int) string {
+// quotes selects items newest first and lists them oldest first. A long prompt loses
+// its middle. A statement is quoted completely or left out in favor of an older one
+// that fits, but the newest is then at least named, so that an older one never looks
+// like the last word.
+func (b *recoveryBuilder) quotes(label string, items []core.RecoveryItem, prompts bool) string {
+	free, allowance := b.free, b.allowance
 	if !b.fits(label) {
 		return ""
 	}
-	var lines []string
 	b.spend(label)
+	var lines []string
+	newer := 0
 	for _, item := range items {
 		if repeats(item.Text, b.known) {
 			continue
 		}
-		line, ok := "- ["+item.ID+"] "+quoted(item.Text), true
-		if cutAbove > 0 {
-			line, ok = b.fitText("- ["+item.ID+"] ", item, cutAbove)
+		line, complete := b.quote(item, prompts)
+		if !complete && !prompts && len(lines) == 0 {
+			line = "- [" + item.ID + "] (too long to quote; acm describe " + item.ID + ")"
 		}
-		if !ok || !b.fits(line) {
+		if line == "" || !b.fits(line) {
 			continue
 		}
-		b.add(line, item.ID)
-		b.known = append(b.known, newReferences([]string{item.Text})...)
+		b.spend(line)
 		lines = append(lines, line)
+		if item.Seq > b.latest {
+			newer = len(lines)
+		}
+		if complete {
+			b.items = append(b.items, item.ID)
+			b.known = append(b.known, newReferences([]string{item.Text})...)
+		}
 	}
 	if len(lines) == 0 {
-		b.allowance += b.cost(label)
-		b.free += b.cost(label)
+		b.free, b.allowance = free, allowance
 		return ""
+	}
+	if !prompts { // every earlier prompt is older than the latest
+		lines = b.markRequest(lines, newer, "- (here came the latest request)")
 	}
 	slices.Reverse(lines)
 	return label + "\n" + strings.Join(lines, "\n")
+}
+
+// quote renders one item, or reports false when it does not fit.
+func (b *recoveryBuilder) quote(item core.RecoveryItem, prompt bool) (string, bool) {
+	prefix := "- [" + item.ID + "] "
+	if !prompt {
+		whole := prefix + quoted(item.Text)
+		if !b.fits(whole) {
+			return "", false
+		}
+		return whole, true
+	}
+	if item.Origin != core.OriginHuman {
+		prefix += "(origin unknown) "
+	}
+	cut, ok := b.fitText(prefix, item, maxPromptRunes)
+	if !ok {
+		return "", false
+	}
+	return cut, true
+}
+
+// markRequest inserts an entry where the latest request came among entries that are
+// ordered newest first. It uses only space that the selection left, because a quote
+// is worth more. newer is the number of entries after the request.
+func (b *recoveryBuilder) markRequest(entries []string, newer int, marker string) []string {
+	if b.latest == 0 || newer == len(entries) || !b.fits(marker) {
+		return entries
+	}
+	b.spend(marker)
+	return slices.Insert(entries, newer, marker)
 }
 
 // fitText renders prefix and the item's text, without its middle when it is
@@ -248,25 +290,32 @@ func (b *recoveryBuilder) fitText(prefix string, item core.RecoveryItem, limit i
 
 func (b *recoveryBuilder) tools(agent core.Agent, calls []core.RecoveryTool, live LiveContext) string {
 	const label = "Recent tool calls, oldest first: "
+	free, allowance := b.free, b.allowance
+	if !b.fits(label) {
+		return ""
+	}
+	b.spend(label)
 	var parts []string
+	newer := 0
 	for _, call := range calls {
 		if live.holds(call.ID, call.ExternalID) {
 			continue
 		}
 		part := quoted(toolLine(agent, call))
-		priced := part
-		if len(parts) == 0 {
-			priced = label + part
-		}
-		if !b.fits(priced + ";") {
+		if !b.fits(part + ";") {
 			break // a gap in the trail would misstate the order of work
 		}
-		b.add(priced+";", call.ID)
+		b.add(part+";", call.ID)
 		parts = append(parts, part)
+		if call.Seq > b.latest {
+			newer = len(parts)
+		}
 	}
 	if len(parts) == 0 {
+		b.free, b.allowance = free, allowance
 		return ""
 	}
+	parts = b.markRequest(parts, newer, "(here came the latest request)")
 	slices.Reverse(parts)
 	return label + strings.Join(parts, "; ")
 }

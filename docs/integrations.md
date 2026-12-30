@@ -83,19 +83,33 @@ Stored `seq` follows the order in which things happened in the host turn.
   payload, carry the final answer. `acm` stores it at once and recognizes the
   same text when the transcript or the other channel reports it.
 - **Origin.** Each user-role message has an `origin`: `human`, `automation`, or
-  `unknown`. `acm` uses `automation` only on host evidence.
+  `unknown`. `acm` uses `automation` only on host evidence. Recall, `acm grep` and
+  `acm describe` name such a message `automation`, not `user`. The Claude Code
+  fields are observed in transcripts and not documented. The `promptSource` value
+  `sdk` proves nothing alone, because the desktop app and `claude -p` both send it;
+  such a prompt stays `unknown` unless `origin` or `turnOrigin` says more.
 - **Subagents.** `agent_id` names the host subagent that produced a row. It is
   empty for the main agent.
 
 | Host | Order comes from | `origin` comes from | `agent_id` |
 |------|------------------|---------------------|------------|
-| Claude Code | Transcript timestamps | Transcript `origin` and `promptSource`; wrapper tags such as `<task-notification>` | Hook payload |
+| Claude Code | Transcript timestamps | Transcript `origin`, `turnOrigin` and `promptSource`; wrapper tags such as `<task-notification>` | Hook payload |
 | Codex | Rollout timestamps | Rollout `turn_trigger`; `codex exec` turns stay `unknown` | Hook payload |
 | OpenCode | Plugin event order and event times | Inbox item type: `user` or `synthetic` | Not used; a subagent has its own session |
 | Antigravity | Transcript `created_at` | `lastUserInput` is `human`; a prompt to a subagent conversation is `automation` | Not used; a subagent has its own conversation |
 
+- **Long transcripts.** One hook reads a transcript for at most about 3 seconds and
+  stores it in batches of 512 KB, each with its cursor. The next hook continues. A
+  host that kills the hook therefore loses at most one batch. Until the transcript
+  is complete, `acm` does not summarize the conversation, and later text can still
+  be placed before the hook's own message.
+
 Known limits:
 
+- A host that sends no turn ID leaves only the payload to identify a prompt. The
+  same prompt sent twice in such a session is stored once, because it cannot be told
+  from a replay of the first event. This affects Claude Code versions without
+  `prompt_id`.
 - Claude Code writes subagent text to separate files. `acm` stores a subagent's
   tool calls and, from `SubagentStop`, its final message. It does not store the
   text in between. A subagent that reports through the `SubagentHandback` tool has
@@ -114,7 +128,7 @@ When a host compacts its context, `acm` gives the agent a short block with its o
 earlier words. The block holds, in this order:
 
 1. a statement that these are earlier statements and not verified facts;
-2. the latest human request;
+2. the latest request that is not automation;
 3. the agent's recent statements;
 4. up to 15 tool calls, as name, target and outcome, without output;
 5. earlier human messages;
@@ -122,7 +136,10 @@ earlier words. The block holds, in this order:
 
 All text is verbatim and comes from the redacted store. Items 2 and 5 can lose
 their middle, and the block then names the message ID. Other items are complete or
-absent. The block never presents automation as a human request. It leaves out text
+absent. If the newest statement is too long, the block names it, so that an older one
+does not look like the last word. When space remains, items 3 and 4 show where the
+latest request came. A prompt of unknown origin is labelled as such; `acm` does not
+prefer an older human one, because that can be a cancelled request. The block never presents automation as a human request. It leaves out text
 that the host's summary or the kept messages already contain. The latest request
 is the exception, because a summary does not say which request came last.
 
@@ -138,10 +155,15 @@ is the exception, because a summary does not say which request came last.
   `SessionStart` can arrive in either order, and a missing event does not prevent
   the block. No block follows `startup`, `resume`, `clear` or `fork`.
 - **OpenCode.** OpenCode does not keep edits of a request. The plugin therefore
-  repeats the same block for each request of that turn, and then stops. The notes
+  repeats the same block for each request of that turn, and then stops. `acm` offers
+  the block until the plugin returns its `recovery_receipt`, so a plan that times out
+  or is discarded does not lose it. The notes
   replace the earlier resume note: the summarizer sees the original messages, so
   an acm summary would only add a second, weaker source. The plan still carries
   `resume_note` for an older installed plugin.
+- **OpenCode's checkpoint.** OpenCode shows its summary to the model as a user message
+  that starts with `<conversation-checkpoint>` (seen in version 2.6.7). `acm` does not
+  store it, search with it or recall it, also when acm 1.4 stored it earlier.
 - **Antigravity** documents no compaction event, and its `SessionStart` has no
   source field ([hooks](https://antigravity.google/docs/hooks)). `acm` prints `{}`.
 - **Host summary.** It is stored redacted. It is not searchable and is never a

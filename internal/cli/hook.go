@@ -178,7 +178,7 @@ func (options *hookOptions) persistCapture(ctx context.Context, a *app, sq *stor
 	if capture.SessionID == "" || a.policy.Mode(capture.SessionID) != privacy.SessionCapture {
 		return nil
 	}
-	conversationID, err := a.ingestHook(ctx, sq, capture, receivedAt)
+	conversationID, caughtUp, err := a.ingestHook(ctx, sq, capture, receivedAt)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func (options *hookOptions) persistCapture(ctx context.Context, a *app, sq *stor
 	if turnEnded {
 		a.advanceStorageUpgrade(ctx, sq)
 	}
-	if options.noCompact || !turnEnded || conversationID == "" {
+	if options.noCompact || !turnEnded || !caughtUp || conversationID == "" {
 		return nil
 	}
 	config := engine.DefaultConfig().ForSession(engine.SessionWindow{Tokens: capture.WindowTokens})

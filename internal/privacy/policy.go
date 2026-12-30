@@ -15,6 +15,8 @@ const (
 	acmArchivePrefix = "[Archived by acm:"
 	acmRecallPrefix  = "<acm-recall>"
 	acmRecoverPrefix = "<acm-recovery>"
+	// openCodeCheckpoint opens the summary that OpenCode shows as a user message.
+	openCodeCheckpoint = "<conversation-checkpoint>"
 )
 
 // Policy is an immutable, validated capture policy.
@@ -78,7 +80,7 @@ func (policy *Policy) Apply(request core.IngestRequest) (core.IngestRequest, cor
 }
 
 func (policy *Policy) excludeMessage(message core.IngestMessage) bool {
-	if syntheticContext(message.Content) || matchesAny(policy.toolGlobs, message.ToolName) || policy.rawContainsExcludedPath(message.Raw) {
+	if syntheticContext(message) || matchesAny(policy.toolGlobs, message.ToolName) || policy.rawContainsExcludedPath(message.Raw) {
 		return true
 	}
 	for class := range policy.excludedClass {
@@ -95,10 +97,13 @@ func (policy *Policy) excludeMessage(message core.IngestMessage) bool {
 	return false
 }
 
-func syntheticContext(content string) bool {
-	trimmed := strings.TrimSpace(content)
+// syntheticContext recognizes text that acm or a host generated from messages that
+// are already stored.
+func syntheticContext(message core.IngestMessage) bool {
+	trimmed := strings.TrimSpace(message.Content)
 	return strings.HasPrefix(trimmed, acmArchivePrefix) || strings.HasPrefix(trimmed, acmRecallPrefix) ||
-		strings.HasPrefix(trimmed, acmRecoverPrefix)
+		strings.HasPrefix(trimmed, acmRecoverPrefix) ||
+		(message.Role == core.RoleUser && strings.HasPrefix(trimmed, openCodeCheckpoint))
 }
 
 func (policy *Policy) redactMessage(message core.IngestMessage) (core.IngestMessage, bool) {

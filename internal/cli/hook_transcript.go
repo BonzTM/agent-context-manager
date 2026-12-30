@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/bonztm/agent-context-manager/internal/agents"
@@ -11,50 +12,60 @@ import (
 	"github.com/bonztm/agent-context-manager/internal/store"
 )
 
-// maxTranscriptBatches bounds the reads of one hook. The next hook resumes at
-// the saved cursor.
-const maxTranscriptBatches = 256
+const (
+	// transcriptBatchBytes is how much text one transaction stores. A host that
+	// kills the hook loses at most the batch in progress.
+	transcriptBatchBytes = 512 << 10
+	// maxCatchUpTime bounds the reading of one hook. The shortest documented hook
+	// timeout is Antigravity's 30 seconds, and the user waits for the hook. The next
+	// hook resumes at the saved cursor.
+	maxCatchUpTime = 3 * time.Second
+)
 
 // ingestHook stores the new part of the transcript and then the hook's own
 // messages. The last part of the transcript commits together with the hook's
-// messages. A transcript that cannot be read never blocks them.
-func (a *app) ingestHook(ctx context.Context, sq *store.SQLite, capture agents.HookCapture, receivedAt time.Time) (string, error) {
+// messages. A transcript that cannot be read never blocks them. caughtUp is false
+// when more of the transcript remains: messages older than the hook's own will then
+// follow, and nothing may summarize the conversation before they are in place.
+func (a *app) ingestHook(ctx context.Context, sq *store.SQLite, capture agents.HookCapture, receivedAt time.Time) (conversationID string, caughtUp bool, err error) {
 	service := a.coreService(sq)
 	request := capture.IngestRequest
+	var earlier []core.IngestMessage
+	caughtUp = true
 	if capture.Transcript.Path != "" {
-		batch, err := a.catchUpTranscript(ctx, sq, service, capture)
+		batch, cErr := a.catchUpTranscript(ctx, sq, service, capture)
 		switch {
-		case errors.Is(err, os.ErrNotExist):
+		case errors.Is(cErr, os.ErrNotExist):
 			a.logger.Debug("transcript not available", "session", capture.SessionID)
-		case err != nil:
-			a.logger.Warn("transcript reconciliation failed; storing the hook payload only", "session", capture.SessionID, "error", err)
+		case cErr != nil:
+			a.logger.Warn("transcript reconciliation failed; storing the hook payload only", "session", capture.SessionID, "error", cErr)
+		case batch.More:
+			caughtUp = false
+			a.logger.Info("transcript is long; the next hook continues", "session", capture.SessionID)
 		default:
-			request.Messages = batch.Messages
-			request.OriginHints = batch.Hints
-			request.Cursor = &batch.Cursor
-			request.Messages = append(request.Messages, stampReceived(capture.Messages, batch.Messages, receivedAt)...)
+			earlier = batch.Messages
+			request.OriginHints, request.Cursor = batch.Hints, &batch.Cursor
 		}
 	}
-	if request.Cursor == nil {
-		request.Messages = stampReceived(capture.Messages, nil, receivedAt)
-	}
+	request.Messages = slices.Concat(earlier, stampReceived(capture.Messages, earlier, receivedAt))
 	if request.Cursor == nil && len(request.Messages) == 0 {
-		return "", nil
+		return "", caughtUp, nil
 	}
 	result, err := service.Ingest(ctx, request)
-	return result.ConversationID, err
+	return result.ConversationID, caughtUp, err
 }
 
 // catchUpTranscript reads the transcript from its saved cursor, storing every
-// full batch, and returns the last one for the caller to store.
+// full batch, and returns the last one for the caller to store. When the time is
+// up, it returns a batch that is already stored and has More set.
 func (a *app) catchUpTranscript(ctx context.Context, sq *store.SQLite, service *core.Service, capture agents.HookCapture) (agents.TranscriptBatch, error) {
 	conversationID := core.DeriveConversationID(capture.Agent, capture.SessionID)
 	cursor, err := sq.TranscriptCursor(ctx, conversationID, capture.Transcript.Path)
 	if err != nil {
 		return agents.TranscriptBatch{}, err
 	}
-	for range maxTranscriptBatches - 1 {
-		batch, rErr := agents.ReadTranscript(capture.Agent, capture.Transcript, cursor, agents.TranscriptBatchBytes)
+	for start := a.clock.Now(); ; {
+		batch, rErr := agents.ReadTranscript(capture.Agent, capture.Transcript, cursor, transcriptBatchBytes)
 		if rErr != nil || !batch.More {
 			return batch, rErr
 		}
@@ -65,8 +76,10 @@ func (a *app) catchUpTranscript(ctx context.Context, sq *store.SQLite, service *
 			return agents.TranscriptBatch{}, iErr
 		}
 		cursor = batch.Cursor
+		if a.clock.Now().Sub(start) >= maxCatchUpTime {
+			return batch, nil
+		}
 	}
-	return agents.ReadTranscript(capture.Agent, capture.Transcript, cursor, agents.TranscriptBatchBytes)
 }
 
 // stampReceived sets the capture time of the hook's own messages. The hook fires

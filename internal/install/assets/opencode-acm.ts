@@ -43,6 +43,7 @@ type ContextPlan = {
   summary_text?: string
   recall_text?: string
   recovery_text?: string
+  recovery_receipt?: unknown
 }
 
 type Ingest = { role: string; content: string; external_id: string; tool_name?: string; origin?: string; event_at?: string }
@@ -53,6 +54,8 @@ const TEXT_SEGMENT = /:text:\d+$/
 const ACM_ARCHIVE_PREFIX = "[Archived by acm:"
 const ACM_RECALL_PREFIX = "<acm-recall>"
 const ACM_RECOVERY_PREFIX = "<acm-recovery>"
+// OpenCode shows its own compaction summary to the model as a user message.
+const CHECKPOINT_PREFIX = "<conversation-checkpoint>"
 const SYSTEM_HINT =
   "[Archived by acm: OpenCode active context may contain summary and recall parts. Use acm expand <sum-id>, acm describe <msg-id>, or acm grep <pattern> for deeper recovery.]"
 const MAX_CONTEXT_BYTES = 1 << 20
@@ -323,6 +326,15 @@ async function consumeEvents(events: any, signal: AbortSignal, handle: (event: a
   }
 }
 
+// normalizePlan replaces the null that some acm versions send for an empty list.
+function normalizePlan(value: any): any {
+  if (value && typeof value === "object") {
+    value.fresh_message_ids ??= []
+    value.summary_refs ??= []
+  }
+  return value
+}
+
 function validPlan(value: any): value is ContextPlan {
   const boundedText = (text: unknown) => text === undefined || (typeof text === "string" && text.length <= MAX_CONTEXT_BYTES)
   return value?.version === 1 &&
@@ -336,21 +348,30 @@ function validPlan(value: any): value is ContextPlan {
 }
 
 async function loadContextPlan(dir: string, sessionID: string, prompt: string, live: string[]): Promise<ContextPlan | undefined> {
-  const out = await runAcm(dir, ["opencode-context"], JSON.stringify({ session_id: sessionID, prompt, live_message_ids: live }))
+  const out = await runAcm(dir, ["opencode-context"], JSON.stringify({ session_id: sessionID, prompt, live_message_ids: live, confirms_recovery: true }))
   if (out === undefined) return undefined
   try {
-    const plan = JSON.parse(out)
+    const plan = normalizePlan(JSON.parse(out))
     return validPlan(plan) ? plan : undefined
   } catch {
     return undefined
   }
 }
 
+function isCheckpoint(message: any): boolean {
+  return userPrompt(message).trimStart().startsWith(CHECKPOINT_PREFIX)
+}
+
+// latestUserIndex finds the prompt that the request answers. A checkpoint is one
+// only when nothing else is left to carry acm's context.
 function latestUserIndex(messages: any[]): number {
+  let checkpoint = -1
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index]?.role === "user") return index
+    if (messages[index]?.role !== "user") continue
+    if (!isCheckpoint(messages[index])) return index
+    if (checkpoint < 0) checkpoint = index
   }
-  return -1
+  return checkpoint
 }
 
 function userPrompt(message: any): string {
@@ -422,8 +443,8 @@ function addSystemText(system: any, text: string): void {
 // run before the event stream delivers that prompt, then waits for queued
 // ingestion so the plan sees the latest turns.
 function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
-  // acm hands out a recovery once, but edits of a request are not kept. The same
-  // text is therefore repeated for every request of the turn that received it.
+  // acm offers a recovery until this plugin confirms it. After that, the text is
+  // repeated here for the rest of the turn, because edits of a request are not kept.
   const recoveries = new Map<string, { turn: string; text: string }>()
 
   const keepRecovery = (sessionID: string, turn: string, plan: ContextPlan): void => {
@@ -437,6 +458,11 @@ function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
     else recoveries.delete(sessionID)
   }
 
+  const confirmRecovery = (sessionID: string, receipt: unknown): void => {
+    const input = JSON.stringify({ session_id: sessionID, recovery_receipt: receipt })
+    queue.push(() => runAcm(directory, ["opencode-context"], input))
+  }
+
   const context = async (event: any): Promise<void> => {
     try {
       addSystemText(event?.system, SYSTEM_HINT)
@@ -444,7 +470,7 @@ function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
       if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_TRANSFORM_MESSAGES) return
       const anchorIndex = latestUserIndex(messages)
       if (anchorIndex < 0 || typeof event.sessionID !== "string") return
-      const prompt = userPrompt(messages[anchorIndex])
+      const prompt = isCheckpoint(messages[anchorIndex]) ? "" : userPrompt(messages[anchorIndex])
       const anchorID = messages[anchorIndex].id
       if (typeof anchorID === "string") ingest(event.sessionID, { role: "user", content: prompt, external_id: anchorID })
       await queue.drain()
@@ -453,6 +479,7 @@ function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
       if (!plan) return
       keepRecovery(event.sessionID, typeof anchorID === "string" ? anchorID : prompt, plan)
       applyPlan(messages, anchorIndex, plan)
+      if (plan.recovery_receipt) confirmRecovery(event.sessionID, plan.recovery_receipt)
     } catch {
       /* best-effort: never break the agent */
     }

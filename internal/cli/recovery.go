@@ -10,6 +10,7 @@ import (
 
 	"github.com/bonztm/agent-context-manager/internal/agents"
 	"github.com/bonztm/agent-context-manager/internal/core"
+	opencodectx "github.com/bonztm/agent-context-manager/internal/opencode"
 	"github.com/bonztm/agent-context-manager/internal/privacy"
 	"github.com/bonztm/agent-context-manager/internal/store"
 	"github.com/bonztm/agent-context-manager/internal/tokens"
@@ -22,6 +23,8 @@ const (
 	// unknownStart is how old a compaction in the transcript may be when no hook
 	// reported its start.
 	unknownStart = 15 * time.Minute
+	// maxReceiptItems is more than any recovery block can quote.
+	maxReceiptItems = 256
 )
 
 // handleCompaction runs the three events around a host compaction. A compaction
@@ -89,7 +92,7 @@ func (a *app) openCompaction(ctx context.Context, sq *store.SQLite, capture agen
 
 // catchUp stores new transcript text. A failure costs only the newest text.
 func (a *app) catchUp(ctx context.Context, sq *store.SQLite, capture agents.HookCapture, receivedAt time.Time) {
-	if _, err := a.ingestHook(ctx, sq, capture, receivedAt); err != nil {
+	if _, _, err := a.ingestHook(ctx, sq, capture, receivedAt); err != nil {
 		a.logger.Warn("transcript catch-up failed", "session", capture.SessionID, "error", err)
 	}
 }
@@ -136,7 +139,7 @@ func (a *app) recoverSession(ctx context.Context, sq *store.SQLite, capture agen
 			return "", err
 		}
 	}
-	block, err := a.claimRecovery(ctx, sq, capture.Agent, live, 0, core.RecoveryClaim{
+	block, err := a.claimRecovery(ctx, sq, capture.Agent, live, core.RecoveryClaim{
 		ConversationID: conversationID, Event: agents.EventSessionStart,
 	})
 	if err != nil || block == "" {
@@ -171,31 +174,53 @@ func (a *app) claudeLiveContext(ctx context.Context, sq *store.SQLite, conversat
 	return live, err
 }
 
-// recoverOpenCode returns the block for the first request after a compaction.
-// The plugin repeats it for the rest of that turn, because OpenCode does not keep
+// recoverOpenCode returns the block for a request after a compaction. It is not
+// marked as delivered here: the plugin can still discard the plan or time out. The
+// plugin repeats the text for the rest of the turn, because OpenCode does not keep
 // edits of a request.
-func (a *app) recoverOpenCode(ctx context.Context, sq *store.SQLite, input openCodeContextInput) (string, error) {
+func (a *app) recoverOpenCode(ctx context.Context, sq *store.SQLite, input openCodeContextInput) (string, *opencodectx.RecoveryReceipt, error) {
 	conversationID := a.conversationID(core.AgentOpenCode, input.SessionID)
 	compaction, pending, err := sq.PendingRecovery(ctx, conversationID, true)
 	if err != nil || !pending {
-		return "", err
+		return "", nil, err
 	}
 	live := agents.LiveContext{Summary: compaction.Summary, ExternalIDs: setOf(input.LiveMessageIDs)}
-	return a.claimRecovery(ctx, sq, core.AgentOpenCode, live, compaction.BoundarySeq, core.RecoveryClaim{
-		ConversationID: conversationID, Event: "context", CompletedOnly: true,
+	block, err := buildRecovery(ctx, sq, core.AgentOpenCode, conversationID, live, compaction.BoundarySeq)
+	if err != nil || block.Text == "" {
+		return "", nil, err
+	}
+	return block.Text, &opencodectx.RecoveryReceipt{Epoch: compaction.Epoch, ItemIDs: block.ItemIDs}, nil
+}
+
+// confirmOpenCodeRecovery records a recovery that the plugin put into a request.
+func (a *app) confirmOpenCodeRecovery(ctx context.Context, input openCodeContextInput) error {
+	receipt := input.RecoveryReceipt
+	if receipt.Epoch <= 0 || len(receipt.ItemIDs) > maxReceiptItems || a.policy.Mode(input.SessionID) != privacy.SessionCapture {
+		return errors.New("opencode-context: invalid recovery receipt")
+	}
+	return a.withStore(ctx, func(sq *store.SQLite) error {
+		_, err := sq.ClaimRecovery(ctx, core.RecoveryClaim{
+			ConversationID: a.conversationID(core.AgentOpenCode, input.SessionID), Epoch: receipt.Epoch,
+			Event: "context", ItemIDs: receipt.ItemIDs, CompletedOnly: true,
+		})
+		return err
 	})
+}
+
+func buildRecovery(ctx context.Context, sq *store.SQLite, agent core.Agent, conversationID string, live agents.LiveContext, maxSeq int64) (agents.RecoveryBlock, error) {
+	candidates, err := sq.RecoveryCandidates(ctx, conversationID, maxSeq)
+	if err != nil {
+		return agents.RecoveryBlock{}, err
+	}
+	return agents.BuildRecovery(agent, candidates, live, tokens.Heuristic{}.Count), nil
 }
 
 // claimRecovery builds the block and returns it only if this process is the one
 // that marks the compaction as recovered.
-func (a *app) claimRecovery(ctx context.Context, sq *store.SQLite, agent core.Agent, live agents.LiveContext, maxSeq int64, claim core.RecoveryClaim) (string, error) {
-	candidates, err := sq.RecoveryCandidates(ctx, claim.ConversationID, maxSeq)
-	if err != nil {
+func (a *app) claimRecovery(ctx context.Context, sq *store.SQLite, agent core.Agent, live agents.LiveContext, claim core.RecoveryClaim) (string, error) {
+	block, err := buildRecovery(ctx, sq, agent, claim.ConversationID, live, 0)
+	if err != nil || block.Text == "" {
 		return "", err
-	}
-	block := agents.BuildRecovery(agent, candidates, live, tokens.Heuristic{}.Count)
-	if block.Text == "" {
-		return "", nil
 	}
 	claim.ItemIDs = block.ItemIDs
 	claimed, err := sq.ClaimRecovery(ctx, claim)
