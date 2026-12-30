@@ -21,8 +21,8 @@ You need:
 - GNU Make and Bash.
 - a C compiler for the race detector (`make race`). `acm` itself builds with
   `CGO_ENABLED=0`.
-- optionally [Bun](https://bun.sh). Without it, the replay test of the OpenCode
-  plugin is skipped.
+- optionally [Bun](https://bun.sh). Without it, the replay tests of the OpenCode
+  plugin are skipped. With `CI` set, they fail instead.
 
 Do not install the linter. `tools/go.mod` pins the development tools, and the
 Makefile runs them.
@@ -107,3 +107,8 @@ The workflow writes no tag and no asset when the gate fails, when the commit is
 not on `main`, or when the two tags name different commits. The release then
 stays visible without archives. Delete it, or fix the cause and start the
 workflow again with the tag as its input.
+
+A published asset never changes. The archives and the SBOM depend only on the
+commit and the tool versions, so a second run gives the same bytes. It skips the
+assets that are identical and adds the missing ones. If one differs, it uploads
+nothing and fails. Then publish a new version.

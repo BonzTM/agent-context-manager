@@ -28,6 +28,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0 # replays the OpenCode plugin
       - run: make verify
 
   # Vets and compiles acm for every other release platform, so that a break
@@ -56,6 +59,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0 # replays the OpenCode plugin
       - run: go test ./...
 
   # The tests of agentmap, cli, install, llmmap, store and summarize use POSIX

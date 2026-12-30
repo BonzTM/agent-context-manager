@@ -24,12 +24,16 @@ each package has a `boundaryprobe` package that contains every import that the
 map forbids. A build tag keeps it out of every build. `make boundary-check`
 fails when:
 
-- a package has no probe;
+- a package has no row in the map, or no probe;
+- a probe does not plant exactly the imports that the map forbids;
 - the linter ends with a status other than "issues found";
 - the rejected lines are not exactly the planted lines.
 
-The last two are stricter than the handbook template, which compares only the
-number of lines. An equal number can hide one missing and one wrong finding.
+`scripts/check-probes.sh` reads the map from `AGENTS.md`. Without it, a new
+package with an empty probe and no rule passed.
+
+The handbook template compares only the number of lines. An equal number can hide
+one missing and one wrong finding.
 
 ## Consequences
 
