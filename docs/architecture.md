@@ -144,13 +144,20 @@ a user message only when it finds none of these signals:
 - a line or sentence without a known English word, or a letter of another script.
 
 Otherwise the message stays one block under the plain label `user`, never as a
-`directive`. It is kept whole when it fits. When it does not, its start and end are
-kept, with a marker before the text, for example
-`user [cut: 812 of 1500 chars missing]`. **The other labels recognize only English.** A
-rule in another language is kept as part of such a block.
+`directive`. It is kept whole when it fits. **The other labels recognize only
+English.** A rule in another language is kept as part of such a block.
 
-This costs retention: a rule in the middle of a long message with a signal is cut out
-with the middle. `acm grep` and `acm expand` still find it. A gap remains where prose
+When such a message does not fit, its start, its end, and excerpts are kept in source
+order, with a marker such as `[cut: 812 chars missing]` at every gap. An excerpt holds a
+paragraph with a rule or limit, its complete list, the heading or lead-in before it, a
+prohibition it stands under, and the paragraph after it. A following paragraph of more
+than 320 characters is shown only up to about 160 characters. An excerpt that does not
+fit is left out as a whole. Every passage that may be a retraction is always shown; when
+those do not fit, no excerpt is shown. A passage in an unknown language counts as a
+possible retraction. Long messages share the budget equally, and short ones pass on what
+they do not need.
+
+What is cut is still found by `acm grep` and `acm expand`. A gap remains where prose
 governs other prose without any signal, for example "Ideas that broke production.
 Restart the host.".
 

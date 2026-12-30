@@ -2,7 +2,6 @@ package summarize
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -47,7 +46,7 @@ func describeGuarded(role core.Role, content string, pieces []piece) (statement,
 	}
 	return statement{
 		kind: kind, label: string(role), guarded: true, rule: rule,
-		text: joinPieces(pieces), asks: isQuestion(pieces[len(pieces)-1].text),
+		pieces: pieces, text: joinPieces(pieces), asks: isQuestion(pieces[len(pieces)-1].text),
 	}, true
 }
 
@@ -102,7 +101,9 @@ var englishWords = wordSet("the and of to is are was were be been this that thes
 	"working work file files code change changes step next first last new old after before again about into out up down " +
 	"thanks thank great good nice ok okay yes")
 
-var plainWord = regexp.MustCompile(`^[\p{L}']+$`)
+func isPlainWord(text string) bool {
+	return text != "" && !strings.ContainsFunc(text, func(r rune) bool { return r != '\'' && !unicode.IsLetter(r) })
+}
 
 // isEnglish reports whether every line and sentence holds an English word, one word
 // in six of the message is one, and no letter is from another script. Lines count
@@ -138,7 +139,7 @@ func isForeignLetter(r rune) bool { return unicode.IsLetter(r) && !unicode.Is(un
 func countEnglish(text string) (words, english int) {
 	for field := range strings.FieldsSeq(normalizeCue(text)) {
 		field = strings.TrimFunc(field, func(r rune) bool { return !unicode.IsLetter(r) && !strings.ContainsRune("_/`", r) })
-		if !plainWord.MatchString(field) {
+		if !isPlainWord(field) {
 			continue
 		}
 		words++
@@ -149,17 +150,28 @@ func countEnglish(text string) (words, english int) {
 	return words, english
 }
 
-// cutMiddle keeps the start and the end of a guarded message, where a rule and its
-// retraction stand most often, within limit runes. The marker before the text says
-// how much is missing.
-func (s statement) cutMiddle(limit int) statement {
-	const gap = " […] "
-	runes := []rune(s.text)
-	room := max(limit-utf8.RuneCountInString(gap), 2)
-	head := room * 2 / 3
-	tail := room - head
-	missing := len(runes) - head - tail
-	s.text = string(runes[:head]) + gap + string(runes[len(runes)-tail:])
-	s.cut = fmt.Sprintf("[cut: %d of %d chars missing]", missing, len(runes))
+// shorten cuts a guarded message to limit runes. It keeps the start, the end, and
+// excerpts around rules and limits, or only the start and the end when excerpts do
+// not fit. The label and every gap say how much is missing.
+func (s statement) shorten(limit int) statement {
+	if s.plan == nil {
+		if utf8.RuneCountInString(s.text) <= limit {
+			return s
+		}
+		s.plan = planExcerpts(s.pieces)
+	}
+	runes := s.plan.text
+	if len(runes) <= limit {
+		s.text, s.cut = string(runes), ""
+		return s
+	}
+	text, ok := s.plan.excerpts(limit)
+	if !ok {
+		room := max(limit-gapRunes, 3)
+		head := room * 2 / 3
+		text = renderSpans(runes, []span{{0, head}, {len(runes) - (room - head), len(runes)}})
+	}
+	s.text = text
+	s.cut = fmt.Sprintf("[cut: parts of %d chars]", len(runes))
 	return s
 }
