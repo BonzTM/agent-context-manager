@@ -168,6 +168,19 @@ OR EXISTS (SELECT 1 FROM main.context_items WHERE conversation_id = ?1)`, id)
 	return replaceWindow(ctx, tx, id, planWindow(roots, coverage, sequences))
 }
 
+// resetBoundaries finds each compaction's boundary again after a merge gave the
+// messages new sequence numbers: the last message captured before it started.
+func resetBoundaries(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `
+UPDATE target.host_compactions AS c SET boundary_seq = COALESCE((SELECT MAX(m.seq) FROM target.messages m
+  WHERE m.conversation_id = c.conversation_id AND unixepoch(m.created_at, 'subsec') * 1000 <= c.epoch), 0)
+WHERE c.conversation_id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: reset compaction boundaries: %w", err)
+	}
+	return nil
+}
+
 func messageSequences(ctx context.Context, tx *sql.Tx, id string) (map[string]int64, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT id, seq FROM target.messages WHERE conversation_id = ?", id)
 	if err != nil {
