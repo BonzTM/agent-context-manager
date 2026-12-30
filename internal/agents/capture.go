@@ -135,6 +135,7 @@ func (h rawHook) turnID() string {
 // payload names none.
 type HookCapture struct {
 	core.IngestRequest
+	Event      string
 	Transcript TranscriptSource
 	// FromSubagent is true when the hook fired inside a subagent.
 	FromSubagent bool
@@ -169,6 +170,7 @@ func Capture(agent core.Agent, event string, payload []byte) (HookCapture, error
 		Agent:      agent,
 		SessionID:  firstNonEmpty(h.SessionID, h.ThreadID, h.ConversationID),
 		Messages:   msgs,
+		Event:      event,
 		Transcript: transcriptSource(agent, event, h),
 
 		FromSubagent:   h.AgentID != "",

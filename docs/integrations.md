@@ -168,6 +168,10 @@ is the exception, because a summary does not say which request came last.
   source field ([hooks](https://antigravity.google/docs/hooks)). `acm` prints `{}`.
 - **Host summary.** It is stored redacted. It is not searchable and is never a
   source for acm's own summaries, because it is a paraphrase.
+- **Long transcripts.** While `acm` still catches up with a transcript, its newest
+  stored statements can be old. The block then leaves out items 3 and 4 and says so.
+  The compaction stays open, so a later `SessionStart` with source `compact` can still
+  bring the complete block. This concerns Claude Code and Codex.
 - **Subagents.** A compaction inside a subagent is not recorded and gets no block.
 - **Privacy modes.** `ignore_sessions` gets nothing. `stateless_sessions` gets the
   notes for the summary, but no block and no stored state.
@@ -216,12 +220,19 @@ Known gaps:
 `acm hook` exits 0 when it cannot read a payload, when the payload is larger than
 64 MiB, or when it cannot reach the database, so a failure never stops or disturbs the host. It writes the cause to stderr and adds
 the time, host, event and step to `.acm/hook-failures.jsonl`. That file holds no
-error text and no payload, and stays below about 64 KB. `acm doctor` warns about
+error text and no payload, and stays below about 64 KB. For a panic, it also holds the
+type of the panic value and the place in the code, never the value. `acm doctor` warns about
 failures of the last 7 days. Wrong flags and an unreadable `.acm-policy.toml` still
 exit 1; a host treats that as a non-blocking error. `acm hook` never exits 2, not
 even for wrong flags. With that status, a hook blocks the prompt or keeps the agent
 from stopping ([Claude Code](https://code.claude.com/docs/en/hooks),
-[Codex](https://learn.chatgpt.com/docs/hooks)). A panic also exits 1.
+[Codex](https://learn.chatgpt.com/docs/hooks)).
+
+A panic in `acm hook` also exits 0. The open transaction is rolled back. When the
+transcript causes the panic, its cursor stays where it was and `acm` still stores the
+message of the hook itself. After a panic in `acm opencode-context`, the plugin sends
+the request without a plan. `acm ingest` reports a panic with exit status 1 and
+without the text.
 
 ---
 

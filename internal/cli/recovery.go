@@ -90,11 +90,14 @@ func (a *app) openCompaction(ctx context.Context, sq *store.SQLite, capture agen
 	return sq.OpenHostCompaction(ctx, a.conversationID(capture.Agent, capture.SessionID), capture.CompactTrigger)
 }
 
-// catchUp stores new transcript text. A failure costs only the newest text.
-func (a *app) catchUp(ctx context.Context, sq *store.SQLite, capture agents.HookCapture, receivedAt time.Time) {
-	if _, _, err := a.ingestHook(ctx, sq, capture, receivedAt); err != nil {
+// catchUp stores new transcript text and reports false when more of it remains. A
+// failure costs only the newest text.
+func (a *app) catchUp(ctx context.Context, sq *store.SQLite, capture agents.HookCapture, receivedAt time.Time) bool {
+	_, caughtUp, err := a.ingestHook(ctx, sq, capture, receivedAt)
+	if err != nil {
 		a.logger.Warn("transcript catch-up failed", "session", capture.SessionID, "error", err)
 	}
+	return caughtUp
 }
 
 func (a *app) completeCompaction(ctx context.Context, sq *store.SQLite, capture agents.HookCapture) error {
@@ -127,7 +130,7 @@ func (a *app) permittedSummary(capture agents.HookCapture) (string, error) {
 
 // recoverSession returns the hook output for a session that was just compacted.
 func (a *app) recoverSession(ctx context.Context, sq *store.SQLite, capture agents.HookCapture, receivedAt time.Time) (string, error) {
-	a.catchUp(ctx, sq, capture, receivedAt)
+	caughtUp := a.catchUp(ctx, sq, capture, receivedAt)
 	conversationID := a.conversationID(capture.Agent, capture.SessionID)
 	compaction, pending, err := sq.PendingRecovery(ctx, conversationID, false)
 	if err != nil || !pending {
@@ -139,6 +142,7 @@ func (a *app) recoverSession(ctx context.Context, sq *store.SQLite, capture agen
 			return "", err
 		}
 	}
+	live.CatchingUp, live.Epoch = !caughtUp, compaction.Epoch
 	block, err := a.claimRecovery(ctx, sq, capture.Agent, live, core.RecoveryClaim{
 		ConversationID: conversationID, Event: agents.EventSessionStart,
 	})
@@ -223,11 +227,28 @@ func (a *app) claimRecovery(ctx context.Context, sq *store.SQLite, agent core.Ag
 		return "", err
 	}
 	claim.ItemIDs = block.ItemIDs
+	if live.CatchingUp {
+		claim.Epoch = live.Epoch
+		return showPartRecovery(ctx, sq, claim, block.Text)
+	}
 	claimed, err := sq.ClaimRecovery(ctx, claim)
 	if err != nil || !claimed {
 		return "", err
 	}
 	return block.Text, nil
+}
+
+// showPartRecovery leaves the compaction pending, so that a later SessionStart event
+// can still bring the complete block. Recording the items keeps a repeated event
+// from showing the same part again, and recall from repeating it.
+func showPartRecovery(ctx context.Context, sq *store.SQLite, claim core.RecoveryClaim, text string) (string, error) {
+	added, err := sq.ClaimRecall(ctx, core.RecallClaim{
+		ConversationID: claim.ConversationID, Epoch: claim.Epoch, Event: claim.Event, ItemIDs: claim.ItemIDs,
+	})
+	if err != nil || len(added) == 0 {
+		return "", err
+	}
+	return text, nil
 }
 
 func setOf(ids []string) map[string]bool {

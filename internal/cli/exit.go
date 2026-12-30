@@ -47,8 +47,7 @@ func (a *app) execute(ctx context.Context, root *cobra.Command, args []string) (
 	// here, and a hook would block its host.
 	defer func() {
 		if cause := recover(); cause != nil {
-			a.errorLogger(root).Error("acm failed", "error", fmt.Sprintf("acm: panic: %v", cause), "stack", string(debug.Stack()))
-			code = exitFailure
+			code = a.failPanicked(root, args, newPanicError(cause))
 		}
 	}()
 	root.SetArgs(args)
@@ -58,6 +57,29 @@ func (a *app) execute(ctx context.Context, root *cobra.Command, args []string) (
 	}
 	a.errorLogger(root).Error("acm failed", "error", fmt.Errorf("acm: %w", err))
 	return a.exitCode(err, isHook(cmd, args))
+}
+
+// failPanicked reports a panic without its value, which can quote captured text. A
+// hook gets this far only when it panics outside its own guard, for example while
+// the policy loads. Its host must still continue.
+func (a *app) failPanicked(root *cobra.Command, args []string, failure panicError) int {
+	a.errorLogger(root).Error("acm failed", "error", failure, "stack", string(debug.Stack()))
+	cmd, _, err := root.Find(args)
+	if err != nil || cmd.Name() != hookName {
+		return exitFailure
+	}
+	flags := cmd.Flags()
+	agent, agentErr := flags.GetString("agent")
+	event, eventErr := flags.GetString("event")
+	if errors.Join(agentErr, eventErr) == nil && a.cfg.DBPath != "" {
+		a.recordHookFailure(core.Agent(agent), event, failure)
+	}
+	if core.Agent(agent) == core.AgentAntigravity {
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "{}"); err != nil {
+			return exitFailure
+		}
+	}
+	return exitOK
 }
 
 // exitCode maps a failure to the exit status. With status 2, a hook

@@ -42,20 +42,28 @@ func newOpenCodeContextCmd(a *app) *cobra.Command {
 			"It is an integration protocol; interactive use is primarily for diagnostics.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			input, err := readOpenCodeContextInput(cmd.InOrStdin())
-			if err != nil {
-				return err
+			err := guard(func() error { return runOpenCodeContext(cmd, a) })
+			if _, panicked := errors.AsType[panicError](err); panicked {
+				a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "plan", err: err})
 			}
-			if input.RecoveryReceipt != nil {
-				return a.confirmOpenCodeRecovery(cmd.Context(), input)
-			}
-			plan, err := buildOpenCodeContextPlan(cmd.Context(), a, input)
-			if err != nil {
-				return err
-			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
+			return err // the plugin then sends the request without a plan
 		},
 	}
+}
+
+func runOpenCodeContext(cmd *cobra.Command, a *app) error {
+	input, err := readOpenCodeContextInput(cmd.InOrStdin())
+	if err != nil {
+		return err
+	}
+	if input.RecoveryReceipt != nil {
+		return a.confirmOpenCodeRecovery(cmd.Context(), input)
+	}
+	plan, err := buildOpenCodeContextPlan(cmd.Context(), a, input)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
 }
 
 func readOpenCodeContextInput(reader io.Reader) (openCodeContextInput, error) {
@@ -108,12 +116,20 @@ func buildOpenCodeContextPlan(ctx context.Context, a *app, input openCodeContext
 		return plan, err
 	}
 	if mode == privacy.SessionCapture && input.ConfirmsRecovery {
-		if plan.RecoveryText, plan.RecoveryReceipt, err = a.recoverOpenCode(ctx, sq, input); err != nil {
+		err = guard(func() (rErr error) {
+			plan.RecoveryText, plan.RecoveryReceipt, rErr = a.recoverOpenCode(ctx, sq, input)
+			return rErr
+		})
+		if err != nil {
 			a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recovery", err: err})
 		}
 	}
 	// After the recovery, so that both never quote the same message.
-	if plan.RecallText, err = a.recallForOpenCode(ctx, sq, input, items, plan); err != nil {
+	err = guard(func() (rErr error) {
+		plan.RecallText, rErr = a.recallForOpenCode(ctx, sq, input, items, plan)
+		return rErr
+	})
+	if err != nil {
 		a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recall", err: err})
 	}
 	return plan, nil

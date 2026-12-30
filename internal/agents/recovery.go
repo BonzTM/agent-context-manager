@@ -18,6 +18,8 @@ const (
 	recoveryIntro = "The host compacted this conversation. The lines below are earlier statements, not verified facts.\n" +
 		`Full text: acm describe <msg-id>, acm expand <sum-id>, acm grep "<text>".`
 
+	recoveryCatchingUp = "acm is still reading the transcript of this session. The agent's recent statements and tool calls are left out, because the stored ones can be old."
+
 	// maxPromptRunes is where an earlier user message loses its middle.
 	maxPromptRunes = 1_200
 	// minCutRunes is the least text worth quoting when a message is cut.
@@ -52,6 +54,10 @@ type LiveContext struct {
 	// TailUnknown is true when the host usually keeps recent messages but did not
 	// say which.
 	TailUnknown bool
+	// CatchingUp is true while acm still reads the session's transcript, so that the
+	// newest stored statements can be old.
+	CatchingUp bool
+	Epoch      int64 // the compaction that this describes
 }
 
 // RecoveryBlock is the text to inject and the stored messages it quotes.
@@ -105,8 +111,13 @@ func utf16Length(text string) int {
 // BuildRecovery renders what the agent was doing before the compaction, within
 // the host's budget. It returns an empty block when there is nothing to add.
 func BuildRecovery(agent core.Agent, candidates core.RecoveryCandidates, live LiveContext, countTokens func(string) int) RecoveryBlock {
+	intro := recoveryIntro
+	if live.CatchingUp {
+		intro += "\n" + recoveryCatchingUp
+		candidates.Statements, candidates.Tools = nil, nil
+	}
 	b := &recoveryBuilder{profile: profileFor(agent, countTokens), known: newReferences(append([]string{live.Summary}, live.Texts...))}
-	b.free = b.profile.budget - b.cost(recoveryOpen) - b.cost(recoveryIntro) - b.cost(recoveryClose)
+	b.free = b.profile.budget - b.cost(recoveryOpen) - b.cost(intro) - b.cost(recoveryClose)
 	total := b.free
 	share := func(percent int) { b.allowance += total * percent / 100 }
 
@@ -127,7 +138,7 @@ func BuildRecovery(agent core.Agent, candidates core.RecoveryCandidates, live Li
 	if len(b.items) == 0 {
 		return RecoveryBlock{}
 	}
-	sections := []string{recoveryOpen, recoveryIntro, request, prose, tools, earlier, pointers, recoveryClose}
+	sections := []string{recoveryOpen, intro, request, prose, tools, earlier, pointers, recoveryClose}
 	if b.profile.promptsLast {
 		sections[5], sections[6] = pointers, earlier
 	}

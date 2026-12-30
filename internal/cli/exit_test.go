@@ -129,9 +129,9 @@ func TestPanicIsAFailure(t *testing.T) {
 	root := newRootCmdWith(a)
 	var stderr strings.Builder
 	root.SetErr(&stderr)
-	root.AddCommand(&cobra.Command{Use: "boom", Run: func(*cobra.Command, []string) { panic("synthetic") }})
+	root.AddCommand(&cobra.Command{Use: "boom", Run: func(*cobra.Command, []string) { panic("FAKE captured text") }})
 	code := a.execute(t.Context(), root, []string{"--db", filepath.Join(t.TempDir(), "acm.db"), "boom"})
-	if code != exitFailure || !strings.Contains(stderr.String(), "synthetic") {
+	if code != exitFailure || !strings.Contains(stderr.String(), "panic (string) at internal/cli.TestPanicIsAFailure") || strings.Contains(stderr.String(), "FAKE") {
 		t.Fatalf("exit code = %d, stderr = %q; Go's own status 2 would mean wrong usage", code, stderr.String())
 	}
 }

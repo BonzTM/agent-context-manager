@@ -33,7 +33,12 @@ func (a *app) ingestHook(ctx context.Context, sq *store.SQLite, capture agents.H
 	var earlier []core.IngestMessage
 	caughtUp = true
 	if capture.Transcript.Path != "" {
-		batch, cErr := a.catchUpTranscript(ctx, sq, service, capture)
+		var batch agents.TranscriptBatch
+		cErr := guard(func() (rErr error) {
+			batch, rErr = a.catchUpTranscript(ctx, sq, service, capture)
+			return rErr
+		})
+		a.recordTranscriptPanic(capture, cErr)
 		switch {
 		case errors.Is(cErr, os.ErrNotExist):
 			a.logger.Debug("transcript not available", "session", capture.SessionID)
@@ -51,8 +56,31 @@ func (a *app) ingestHook(ctx context.Context, sq *store.SQLite, capture agents.H
 	if request.Cursor == nil && len(request.Messages) == 0 {
 		return "", caughtUp, nil
 	}
-	result, err := service.Ingest(ctx, request)
-	return result.ConversationID, caughtUp, err
+	conversationID, err = ingestGuarded(ctx, service, request)
+	if _, panicked := errors.AsType[panicError](err); panicked && request.Cursor != nil && len(capture.Messages) > 0 {
+		// The cursor stays, so the transcript is read again. The hook's own message
+		// must not wait for that: the host sends it only once.
+		a.recordTranscriptPanic(capture, err)
+		request.Messages, request.OriginHints, request.Cursor = capture.Messages, nil, nil
+		conversationID, err = ingestGuarded(ctx, service, request)
+	}
+	return conversationID, caughtUp, err
+}
+
+func ingestGuarded(ctx context.Context, service *core.Service, request core.IngestRequest) (conversationID string, err error) {
+	err = guard(func() error {
+		result, iErr := service.Ingest(ctx, request)
+		conversationID = result.ConversationID
+		return iErr
+	})
+	return conversationID, err
+}
+
+// recordTranscriptPanic makes a panic visible in acm doctor although the hook goes on.
+func (a *app) recordTranscriptPanic(capture agents.HookCapture, err error) {
+	if failure, panicked := errors.AsType[panicError](err); panicked {
+		a.recordHookFailure(capture.Agent, capture.Event, hookFailure{stage: "transcript", err: failure})
+	}
 }
 
 // catchUpTranscript reads the transcript from its saved cursor, storing every

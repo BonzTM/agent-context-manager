@@ -80,12 +80,16 @@ func (options *hookOptions) bindFlags(cmd *cobra.Command) {
 }
 
 func (options *hookOptions) run(a *app, cmd *cobra.Command, args []string) error {
-	receivedAt := a.clock.Now() // before any lock wait, so parallel hooks keep their order
 	agent, err := options.validate()
 	if err != nil {
 		return err
 	}
-	output, err := options.readAndHandle(cmd, a, agent, args, receivedAt)
+	var output string
+	err = guard(func() (hErr error) {
+		receivedAt := a.clock.Now() // before any lock wait, so parallel hooks keep their order
+		output, hErr = options.readAndHandle(cmd, a, agent, args, receivedAt)
+		return hErr
+	})
 	if err != nil {
 		// A host shows a failing hook to the user or stops its work, so acm keeps
 		// the failure for `acm doctor` and exits normally.
