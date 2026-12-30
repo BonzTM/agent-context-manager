@@ -25,6 +25,11 @@ func readWhole(agent core.Agent, path string) ([]core.IngestMessage, TranscriptR
 
 func writeCompressedRollout(t *testing.T, path string) {
 	t.Helper()
+	writeZstd(t, path, oneTurnRollout)
+}
+
+func writeZstd(t *testing.T, path, content string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +38,7 @@ func writeCompressedRollout(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = encoder.Close() }()
-	if err := os.WriteFile(path, encoder.EncodeAll([]byte(oneTurnRollout), nil), 0o600); err != nil {
+	if err := os.WriteFile(path, encoder.EncodeAll([]byte(content), nil), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
