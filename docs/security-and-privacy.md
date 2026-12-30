@@ -88,6 +88,10 @@ Privacy filtering runs in `core.Service.Ingest` before `EnsureConversation` and
 Excluded sessions create no conversation or message rows. Operational logs and
 CLI results report counts and redaction classes, never the matched values.
 
+The summary that a host writes when it compacts can repeat anything from the
+conversation. It passes the same policy before it is stored. A recovery block and a
+recall block contain only stored, filtered text.
+
 The filter runs in the shared ingest path. It is therefore the same for Claude
 Code, Codex and Antigravity (`acm hook`) and for OpenCode (`acm ingest`).
 
@@ -119,7 +123,7 @@ output states how long the final lock lasted.
    does not change them, and they can still hold the secrets.
 6. Rotate every credential that was stored. A scrub does not make it safe again.
 
-A scrub covers messages, summaries, titles, search indexes, large-file
+A scrub covers messages, summaries, stored host summaries, titles, search indexes, large-file
 descriptions, and offloaded files. It keeps message IDs and identity hashes, so
 a source event with its own ID is still recognized when it is ingested again. An
 event without an ID is identified by a hash of its redacted payload, so a replay

@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,18 +13,23 @@ import (
 )
 
 // fakeAcm records each invocation as "<args>\t<stdin>" and answers
-// opencode-context with a fixed plan. It fails when the plugin lets another
+// opencode-context with a fixed plan, whose recovery text appears once, and
+// PreCompact with guidance. It fails when the plugin lets another
 // project's CLAUDE_PROJECT_DIR through or runs it outside the location.
 const fakeAcm = `#!/bin/sh
 if [ -n "$CLAUDE_PROJECT_DIR" ] || [ "$(basename "$PWD")" != project ]; then exit 3; fi
 input=$(cat)
 printf '%s\t%s\n' "$*" "$input" >> "$ACM_FAKE_LOG"
-if [ "$1" = "opencode-context" ]; then cat "$ACM_FAKE_PLAN"; fi
+if [ "$1" = "opencode-context" ]; then
+  if [ -e "$ACM_FAKE_LOG.claimed" ]; then sed 's/"recovery_text":"[^"]*",//' "$ACM_FAKE_PLAN"; else cat "$ACM_FAKE_PLAN"; fi
+  : > "$ACM_FAKE_LOG.claimed"
+fi
+case "$*" in *PreCompact) echo "Notes for the summary" ;; esac
 `
 
 const fakePlan = `{"version":1,"fresh_tail_messages":2,"fresh_message_ids":["msg_old_fresh:text:1"],` +
 	`"summary_refs":["sum_1"],"archive_placeholder":"[Archived by acm: sum_1]","summary_text":"summary of old turns",` +
-	`"recall_text":"<acm-recall>hit</acm-recall>","resume_note":"[Archived by acm: resume note]"}`
+	`"recall_text":"<acm-recall>hit</acm-recall>","recovery_text":"<acm-recovery>was doing</acm-recovery>","resume_note":"[Archived by acm: resume note]"}`
 
 type replayCall struct {
 	args  string
@@ -39,6 +45,7 @@ type replayOutput struct {
 			Content []map[string]any `json:"content"`
 		} `json:"messages"`
 	} `json:"request"`
+	Recoveries []int `json:"recoveries"`
 	Compaction struct {
 		System []map[string]any `json:"system"`
 	} `json:"compaction"`
@@ -141,17 +148,23 @@ func TestOpencodePluginCapturesV2Events(t *testing.T) {
 		{args: "ingest", role: "user", id: "msg_user1", content: "Use the bash tool to run: echo acm-probe-ok", origin: "human"},
 		{args: "ingest", role: "tool", id: "toolu_1", content: "[tool shell]\ninput: {\"command\":\"echo acm-probe-ok\"}\noutput: acm-probe-ok\n"},
 		{args: "ingest", role: "assistant", id: "msg_step2", content: "done\nsecond block"},
-		{args: "ingest", role: "tool", id: "toolu_2", content: "[tool read]\ninput: {}\noutput: file not found"},
+		{args: "ingest", role: "tool", id: "toolu_2", content: "[tool read]\ninput: {}\noutput: {\"error\":\"file not found\"}"},
 		{args: "ingest", role: "user", id: "msg_synthetic", content: "background task finished", origin: "automation", eventAt: "2026-06-21T00:00:01.000Z"},
 		// Text is stored before the result of the tool call that follows it, and
 		// text after a call in the same step is a separate message.
 		{args: "ingest", role: "assistant", id: "msg_step4", content: "checking the file", eventAt: "2026-06-21T00:00:02.000Z"},
 		{args: "ingest", role: "assistant", id: "msg_step4:text:1", content: "now the second one", eventAt: "2026-06-21T00:00:03.000Z"},
 		{args: "ingest", role: "tool", id: "toolu_3", content: "[tool read]\ninput: {\"path\":\"a.txt\"}\noutput: contents", eventAt: "2026-06-21T00:00:04.000Z"},
+		{args: "hook --agent opencode --event PostCompact"},
 		// The context hook ingests its anchor before planning; the acmContext
 		// part already on the anchor is not part of the captured prompt.
 		{args: "ingest", role: "user", id: "msg_new", content: "new question"},
 		{args: "opencode-context"},
+		{args: "ingest", role: "user", id: "msg_new", content: "new question"},
+		{args: "opencode-context"},
+		{args: "ingest", role: "user", id: "msg_next", content: "next question"},
+		{args: "opencode-context"},
+		{args: "hook --agent opencode --event PreCompact"},
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("got %d acm calls, want %d: %+v", len(calls), len(want), calls)
@@ -176,6 +189,30 @@ func TestOpencodePluginCapturesV2Events(t *testing.T) {
 	}
 }
 
+func TestOpencodePluginReportsCompactionAndRepeatsRecoveryForOneTurn(t *testing.T) {
+	calls, out := runReplay(t)
+	var completed map[string]any
+	for _, call := range calls {
+		if strings.HasSuffix(call.args, "PostCompact") {
+			if err := json.Unmarshal([]byte(call.input), &completed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if completed["session_id"] != "ses_test" || completed["compact_summary"] != "host summary" || completed["trigger"] != "auto" {
+		t.Fatalf("PostCompact payload = %v", completed)
+	}
+	// Two requests of the turn that received it, then the next turn.
+	if fmt.Sprint(out.Recoveries) != "[1 1 0]" {
+		t.Fatalf("recovery parts per request = %v, want [1 1 0]", out.Recoveries)
+	}
+	for _, call := range calls {
+		if call.args == "opencode-context" && !strings.Contains(call.input, `"live_message_ids":["msg_old","msg_old_fresh","msg_a1","call_1"`) {
+			t.Fatalf("plan request lacks the live messages: %s", call.input)
+		}
+	}
+}
+
 func TestOpencodePluginAppliesContextPlan(t *testing.T) {
 	_, out := runReplay(t)
 	msgs := out.Request.Messages
@@ -191,6 +228,7 @@ func TestOpencodePluginAppliesContextPlan(t *testing.T) {
 	assertParts(t, "recent assistant", msgs[4].Content, `[{"text":"recent answer","type":"text"}]`)
 	assertParts(t, "anchor", msgs[5].Content, `[{"text":"new question","type":"text"},`+
 		`{"metadata":{"acmContext":"retrieved-context"},"text":"<acm-recall>hit</acm-recall>","type":"text"},`+
+		`{"metadata":{"acmContext":"recovery"},"text":"<acm-recovery>was doing</acm-recovery>","type":"text"},`+
 		`{"metadata":{"acmContext":"archive-summary"},"text":"summary of old turns","type":"text"}]`)
 	if len(out.Request.System) != 2 {
 		t.Fatalf("system hint not added exactly once: %v", out.Request.System)
@@ -198,8 +236,8 @@ func TestOpencodePluginAppliesContextPlan(t *testing.T) {
 	if hint, ok := out.Request.System[1]["text"].(string); !ok || !strings.HasPrefix(hint, "[Archived by acm:") {
 		t.Fatalf("system hint missing: %v", out.Request.System)
 	}
-	if len(out.Compaction.System) != 1 || out.Compaction.System[0]["text"] != "[Archived by acm: resume note]" {
-		t.Fatalf("compaction resume note missing: %v", out.Compaction.System)
+	if len(out.Compaction.System) != 1 || out.Compaction.System[0]["text"] != "Notes for the summary" {
+		t.Fatalf("compaction guidance missing: %v", out.Compaction.System)
 	}
 }
 

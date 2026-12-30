@@ -24,6 +24,9 @@
 //              call in the same step is a separate message, "<id>:text:<ordinal>".
 //   tool       session.tool.input.started (name) + session.tool.called (input),
 //              ingested on session.tool.success / session.tool.failed.
+//   compaction session.compaction.ended (the host's summary), reported with
+//              `acm hook --event PostCompact`. The first plan after it carries a
+//              recovery text: what the agent was doing, in its own words.
 // The session `context` hook also ingests the current user message (same id as
 // its inboxID), because it can fire before the stream delivers that prompt.
 // Ingestion is idempotent (keyed on external_id) and serialized in event order.
@@ -39,7 +42,7 @@ type ContextPlan = {
   archive_placeholder?: string
   summary_text?: string
   recall_text?: string
-  resume_note?: string
+  recovery_text?: string
 }
 
 type Ingest = { role: string; content: string; external_id: string; tool_name?: string; origin?: string; event_at?: string }
@@ -49,6 +52,7 @@ const TEXT_SEGMENT = /:text:\d+$/
 
 const ACM_ARCHIVE_PREFIX = "[Archived by acm:"
 const ACM_RECALL_PREFIX = "<acm-recall>"
+const ACM_RECOVERY_PREFIX = "<acm-recovery>"
 const SYSTEM_HINT =
   "[Archived by acm: OpenCode active context may contain summary and recall parts. Use acm expand <sum-id>, acm describe <msg-id>, or acm grep <pattern> for deeper recovery.]"
 const MAX_CONTEXT_BYTES = 1 << 20
@@ -72,7 +76,8 @@ function bound(collection: Map<string, unknown>): void {
 function syntheticText(text: unknown): boolean {
   if (typeof text !== "string") return false
   const trimmed = text.trimStart()
-  return trimmed.startsWith(ACM_ARCHIVE_PREFIX) || trimmed.startsWith(ACM_RECALL_PREFIX)
+  return trimmed.startsWith(ACM_ARCHIVE_PREFIX) || trimmed.startsWith(ACM_RECALL_PREFIX) ||
+    trimmed.startsWith(ACM_RECOVERY_PREFIX)
 }
 
 function acmPart(part: any): boolean {
@@ -169,6 +174,7 @@ function createQueue() {
 
 type Queue = ReturnType<typeof createQueue>
 
+// toolOutput renders a failure as {"error": ...}, as acm does for other hosts.
 function toolOutput(data: any): string {
   const parts = Array.isArray(data?.content) ? data.content : []
   const text = parts
@@ -176,7 +182,7 @@ function toolOutput(data: any): string {
     .filter(Boolean)
     .join("\n")
   if (typeof data?.error?.message !== "string") return text
-  return text ? `${data.error.message}\n${text}` : data.error.message
+  return safeJSON({ error: data.error.message, ...(text ? { result: text } : {}) })
 }
 
 // createSink queues `acm` ingestion for one location. The first use runs
@@ -196,9 +202,14 @@ function createSink(directory: string, queue: Queue) {
 
 type Sink = ReturnType<typeof createSink>
 
+// runHook reports a compaction event to acm and returns what acm prints.
+function runHook(directory: string, event: string, payload: Record<string, unknown>): Promise<string | undefined> {
+  return runAcm(directory, ["hook", "--agent", "opencode", "--event", event], JSON.stringify({ cwd: directory, ...payload }))
+}
+
 // createCapture returns the event handler for one location. It buffers partial
 // turns and sends finished messages to the sink.
-function createCapture(directory: string, ingest: Sink) {
+function createCapture(directory: string, queue: Queue, ingest: Sink) {
   const prompts = new Map<string, { text: string; origin: string }>() // by inboxID
   const texts = new Map<string, Map<number, TextBlock>>() // assistantMessageID -> ordinal -> unsent text
   const segmented = new Map<string, boolean>() // assistantMessageIDs whose first text was sent
@@ -275,6 +286,11 @@ function createCapture(directory: string, ingest: Sink) {
     },
     "session.tool.success": flushTool,
     "session.tool.failed": flushTool,
+    "session.compaction.ended": (data) => {
+      if (typeof data?.sessionID !== "string") return
+      const payload = { session_id: data.sessionID, trigger: data.reason, compact_summary: data.text }
+      queue.push(() => runHook(directory, "PostCompact", payload))
+    },
   }
 
   return (event: any): void => {
@@ -316,11 +332,11 @@ function validPlan(value: any): value is ContextPlan {
     Array.isArray(value.summary_refs) && value.summary_refs.length <= 128 &&
     value.summary_refs.every((id: unknown) => typeof id === "string") &&
     boundedText(value.archive_placeholder) && boundedText(value.summary_text) &&
-    boundedText(value.recall_text) && boundedText(value.resume_note)
+    boundedText(value.recall_text) && boundedText(value.recovery_text)
 }
 
-async function loadContextPlan(dir: string, sessionID: string, prompt: string): Promise<ContextPlan | undefined> {
-  const out = await runAcm(dir, ["opencode-context"], JSON.stringify({ session_id: sessionID, prompt }))
+async function loadContextPlan(dir: string, sessionID: string, prompt: string, live: string[]): Promise<ContextPlan | undefined> {
+  const out = await runAcm(dir, ["opencode-context"], JSON.stringify({ session_id: sessionID, prompt, live_message_ids: live }))
   if (out === undefined) return undefined
   try {
     const plan = JSON.parse(out)
@@ -390,6 +406,7 @@ function applyPlan(messages: any[], anchorIndex: number, plan: ContextPlan): voi
   }
   const content = (anchor.content ?? []).filter((part: any) => !acmPart(part))
   if (plan.recall_text) content.push(contextPart("retrieved-context", plan.recall_text))
+  if (plan.recovery_text) content.push(contextPart("recovery", plan.recovery_text))
   if (plan.summary_text && archived > 0) content.push(contextPart("archive-summary", plan.summary_text))
   anchor.content = content
 }
@@ -405,7 +422,20 @@ function addSystemText(system: any, text: string): void {
 // run before the event stream delivers that prompt, then waits for queued
 // ingestion so the plan sees the latest turns.
 function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
-  const lastPlan = new Map<string, ContextPlan>()
+  // acm hands out a recovery once, but edits of a request are not kept. The same
+  // text is therefore repeated for every request of the turn that received it.
+  const recoveries = new Map<string, { turn: string; text: string }>()
+
+  const keepRecovery = (sessionID: string, turn: string, plan: ContextPlan): void => {
+    if (plan.recovery_text) {
+      bound(recoveries)
+      recoveries.set(sessionID, { turn, text: plan.recovery_text })
+      return
+    }
+    const kept = recoveries.get(sessionID)
+    if (kept?.turn === turn) plan.recovery_text = kept.text
+    else recoveries.delete(sessionID)
+  }
 
   const context = async (event: any): Promise<void> => {
     try {
@@ -418,22 +448,24 @@ function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
       const anchorID = messages[anchorIndex].id
       if (typeof anchorID === "string") ingest(event.sessionID, { role: "user", content: prompt, external_id: anchorID })
       await queue.drain()
-      const plan = await loadContextPlan(directory, event.sessionID, prompt)
+      const live = messages.map(messageKey).filter((key): key is string => key !== undefined)
+      const plan = await loadContextPlan(directory, event.sessionID, prompt, live)
       if (!plan) return
-      bound(lastPlan)
-      lastPlan.set(event.sessionID, plan)
+      keepRecovery(event.sessionID, typeof anchorID === "string" ? anchorID : prompt, plan)
       applyPlan(messages, anchorIndex, plan)
     } catch {
       /* best-effort: never break the agent */
     }
   }
 
+  // The summarizer sees the original messages, because context edits are not kept.
+  // It needs no acm summary, only advice on what to keep exact.
   const compaction = async (event: any): Promise<void> => {
     try {
-      const sessionID = event?.sessionID
-      if (typeof sessionID !== "string") return
-      const plan = lastPlan.get(sessionID) ?? (await loadContextPlan(directory, sessionID, ""))
-      if (plan?.resume_note) addSystemText(event.system, plan.resume_note)
+      if (typeof event?.sessionID !== "string") return
+      await queue.drain()
+      const guidance = await runHook(directory, "PreCompact", { session_id: event.sessionID })
+      if (guidance?.trim()) addSystemText(event.system, guidance.trim())
     } catch {
       /* best-effort */
     }
@@ -453,7 +485,7 @@ export default {
     const hooks = createContextHooks(directory, queue, ingest)
     await ctx.session.hook("context", hooks.context)
     await ctx.session.hook("compaction", hooks.compaction)
-    void consumeEvents(ctx.event, controller.signal, createCapture(directory, ingest))
+    void consumeEvents(ctx.event, controller.signal, createCapture(directory, queue, ingest))
     return () => controller.abort()
   },
 }

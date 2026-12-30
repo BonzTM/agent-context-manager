@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,8 +23,10 @@ func newDoctorCmd(a *app) *cobra.Command {
 			"full-text index row parity), and reports the database path, project root,\n" +
 			"and schema version. It warns, without failing, when linked worktrees hold\n" +
 			"their own databases or this database mixes several projects; 'acm rehome'\n" +
-			"repairs both. Use it to verify that acm can reach and initialize a\n" +
-			"project's store.",
+			"repairs both. It fails when an installed host integration lacks a hook of\n" +
+			"this version, and warns about hooks that Codex does not trust yet and about\n" +
+			"hooks that failed in the last 7 days. Use it to verify that acm can reach\n" +
+			"and initialize a project's store.",
 		Example: "  acm doctor\n  acm --db /path/to/.acm/acm.db doctor",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -59,7 +62,11 @@ func newDoctorCmd(a *app) *cobra.Command {
 			fmt.Fprintf(out, "fts parity:     messages %d/%d, summaries %d/%d\n",
 				health.MessageFTSRows, health.MessageRows, health.SummaryFTSRows, health.SummaryRows)
 			printIntegrationReport(out, integration)
-			for _, warning := range a.scopeWarnings(ctx, db) {
+			warnings := slices.Concat(integration.Warnings, a.scopeWarnings(ctx, db))
+			if failed := a.hookFailureWarning(); failed != "" {
+				warnings = append(warnings, failed)
+			}
+			for _, warning := range warnings {
 				fmt.Fprintln(out, "warning:        "+warning)
 			}
 			if health.OK() && len(integration.Findings) == 0 {

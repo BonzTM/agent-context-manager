@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bonztm/agent-context-manager/internal/core"
+	"github.com/bonztm/agent-context-manager/internal/install"
 )
 
 func TestCheckCodexFilesHealthy(t *testing.T) {
@@ -99,8 +102,7 @@ func installHealthyCodexFixture(t *testing.T, home string) {
 	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hooks := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"acm hook --agent codex --event UserPromptSubmit"}]}],"PostToolUse":[{"hooks":[{"command":"acm hook --agent codex --event PostToolUse"}]}],"Stop":[{"hooks":[{"command":"acm hook --agent codex --event Stop"}]}]}}`
-	if err := os.WriteFile(filepath.Join(codexDir, "hooks.json"), []byte(hooks), 0o600); err != nil {
+	if _, err := install.Run(core.AgentCodex, home, true); err != nil {
 		t.Fatal(err)
 	}
 }

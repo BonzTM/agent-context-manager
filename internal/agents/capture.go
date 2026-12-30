@@ -36,8 +36,15 @@ const (
 	// EventStop fires when a Claude Code, Codex, or Antigravity turn ends; its
 	// payload carries the transcript path, and the final assistant message on
 	// Claude Code and Codex.
-	EventStop         = "Stop"
+	EventStop = "Stop"
+	// EventSubagentStop fires on Claude Code and Codex when a subagent ends; its
+	// payload carries the subagent's final message.
+	EventSubagentStop = "SubagentStop"
+	// EventSessionStart matters to acm only with source "compact".
 	EventSessionStart = "SessionStart"
+	// EventPreCompact and EventPostCompact surround a compaction by the host.
+	EventPreCompact  = "PreCompact"
+	EventPostCompact = "PostCompact"
 	// EventTurnComplete is Codex's agent-turn-complete notify event, which
 	// carries the turn's user input messages and the final assistant message.
 	EventTurnComplete = "agent-turn-complete"
@@ -80,14 +87,34 @@ type rawHook struct {
 	PromptID                  string               `json:"prompt_id"`
 	AgentID                   string               `json:"agent_id"`
 	InputMessages             []string             `json:"input-messages"`
+	AgentType                 string               `json:"agent_type"`
+	AgentTranscriptPath       string               `json:"agent_transcript_path"`
+	Source                    string               `json:"source"`
+	Trigger                   string               `json:"trigger"`
+	CompactSummary            string               `json:"compact_summary"`
+	ContextWindow             struct {
+		Size int `json:"context_window_size"`
+	} `json:"context_window"`
+}
+
+// decodeHook reads a payload. A known field of an unexpected type is skipped, so
+// a host that changes one field does not stop the capture of the others.
+func decodeHook(payload []byte) (rawHook, error) {
+	var h rawHook
+	err := json.Unmarshal(payload, &h)
+	var mismatch *json.UnmarshalTypeError
+	if errors.As(err, &mismatch) && mismatch.Field != "" {
+		err = nil
+	}
+	return h, err
 }
 
 // HookWorkDir extracts the project working directory carried by a hook payload.
 // Workspace roots (workspacePaths[0]) take precedence over cwd so a fresh .acm/
 // directory lands at the workspace root rather than a nested subdirectory.
 func HookWorkDir(payload []byte) string {
-	var h rawHook
-	if json.Unmarshal(payload, &h) != nil {
+	h, err := decodeHook(payload)
+	if err != nil {
 		return ""
 	}
 	for _, path := range h.WorkspacePaths {
@@ -109,6 +136,16 @@ func (h rawHook) turnID() string {
 type HookCapture struct {
 	core.IngestRequest
 	Transcript TranscriptSource
+	// FromSubagent is true when the hook fired inside a subagent.
+	FromSubagent bool
+	// WindowTokens is the context window the host reports; zero when it does not.
+	WindowTokens int
+	// SessionSource says how a session started: startup, resume, clear, compact
+	// or fork.
+	SessionSource string
+	// CompactTrigger and CompactSummary describe a host compaction.
+	CompactTrigger string
+	CompactSummary string
 }
 
 // Capture parses a hook payload for the given agent and event. The result may
@@ -116,8 +153,8 @@ type HookCapture struct {
 // mid-turn PreInvocation). An error is returned only on malformed JSON or a
 // failure to read the prompt.
 func Capture(agent core.Agent, event string, payload []byte) (HookCapture, error) {
-	var h rawHook
-	if err := json.Unmarshal(payload, &h); err != nil {
+	h, err := decodeHook(payload)
+	if err != nil {
 		return HookCapture{}, fmt.Errorf("agents: parse hook payload: %w", err)
 	}
 	msgs, err := captureEventMessages(agent, event, h, payload)
@@ -132,25 +169,44 @@ func Capture(agent core.Agent, event string, payload []byte) (HookCapture, error
 		Agent:      agent,
 		SessionID:  firstNonEmpty(h.SessionID, h.ThreadID, h.ConversationID),
 		Messages:   msgs,
-		Transcript: transcriptSource(agent, h),
+		Transcript: transcriptSource(agent, event, h),
+
+		FromSubagent:   h.AgentID != "",
+		WindowTokens:   h.ContextWindow.Size,
+		SessionSource:  h.Source,
+		CompactTrigger: compactTrigger(h.Trigger),
+		CompactSummary: h.CompactSummary,
 	}, nil
 }
 
 // PayloadTranscript returns the transcript named by a stored hook payload.
 func PayloadTranscript(agent core.Agent, payload []byte) TranscriptSource {
-	var h rawHook
-	if json.Unmarshal(payload, &h) != nil {
+	h, err := decodeHook(payload)
+	if err != nil {
 		return TranscriptSource{}
 	}
-	return transcriptSource(agent, h)
+	return transcriptSource(agent, "", h)
+}
+
+// compactTrigger keeps only the documented values, so no other text is stored.
+func compactTrigger(trigger string) string {
+	if trigger == "manual" || trigger == "auto" {
+		return trigger
+	}
+	return ""
 }
 
 // transcriptSource locates the payload's transcript. A Codex subagent hook names
-// the subagent's own rollout; a Claude Code one names the main transcript.
-func transcriptSource(agent core.Agent, h rawHook) TranscriptSource {
+// the subagent's own rollout; a Claude Code one names the main transcript. A
+// Codex SubagentStop names both, and only agent_transcript_path is the
+// subagent's.
+func transcriptSource(agent core.Agent, event string, h rawHook) TranscriptSource {
 	source := TranscriptSource{Path: firstNonEmpty(h.TranscriptPath, h.AntigravityTranscriptPath)}
 	if agent == core.AgentCodex {
 		source.AgentID = h.AgentID
+		if event == EventSubagentStop {
+			source.Path = h.AgentTranscriptPath
+		}
 	}
 	return source
 }
@@ -165,10 +221,12 @@ func captureEventMessages(agent core.Agent, event string, h rawHook, payload []b
 		return capturePostToolUse(h, payload), nil
 	case EventStop:
 		return captureStop(agent, h, payload), nil
+	case EventSubagentStop:
+		return captureSubagentStop(agent, h, payload), nil
 	case EventTurnComplete:
 		return captureTurnComplete(h), nil
 	default:
-		// SessionStart and unknown events carry nothing to capture here.
+		// Session, compaction and unknown events carry no message.
 		return nil, nil
 	}
 }
@@ -255,6 +313,23 @@ func captureStop(agent core.Agent, h rawHook, payload []byte) []core.IngestMessa
 		message.Raw = string(payload)
 	}
 	return []core.IngestMessage{message}
+}
+
+// captureSubagentStop stores a subagent's conclusion. Claude Code also fires the
+// event for internal agents such as prompt suggestions, with an empty agent type.
+func captureSubagentStop(agent core.Agent, h rawHook, payload []byte) []core.IngestMessage {
+	if h.AgentID == "" || (agent == core.AgentClaude && h.AgentType == "") {
+		return nil
+	}
+	messages := captureStop(agent, h, payload)
+	for i := range messages {
+		if agent == core.AgentClaude {
+			// The prompt ID belongs to the main turn, which has its own answer.
+			messages[i].ExternalID = claudeFinalID(firstNonEmpty(h.turnID(), h.SessionID) + ":agent:" + h.AgentID)
+			messages[i].Raw = ""
+		}
+	}
+	return messages
 }
 
 func captureTurnComplete(h rawHook) []core.IngestMessage {
