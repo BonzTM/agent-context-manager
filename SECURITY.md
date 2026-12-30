@@ -34,7 +34,7 @@ Security fixes are applied to the latest release.
 
 ## Verify a release
 
-Releases after 1.4.0 have a signed build provenance and an SBOM
+Releases since 1.5.0 have a signed build provenance and an SBOM
 (`acm-<version>.spdx.json`). Check a downloaded archive with the
 [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify):
 

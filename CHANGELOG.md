@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-29
+
+Secret redaction inside escaped JSON, one database per repository, recovery after a
+host compaction, quieter automatic recall, and single-copy storage.
+
+See [docs/release-notes/RELEASE_NOTES_1.5.0.md](docs/release-notes/RELEASE_NOTES_1.5.0.md) for the release notes.
+
 Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.md).
 
 ### Breaking
@@ -441,7 +448,8 @@ budget, and recoverable on demand through the agent's own shell tool.
 
 See [docs/release-notes/RELEASE_NOTES_1.0.0.md](docs/release-notes/RELEASE_NOTES_1.0.0.md) for the full release notes.
 
-[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.5.0
 [1.4.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.4.0
 [1.3.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.3.0
 [1.2.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.2.0
