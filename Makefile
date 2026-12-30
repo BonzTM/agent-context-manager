@@ -2,8 +2,8 @@
 #
 # Adapted from the handbook template. The differences are: no generated code, a
 # tidy check of tools/go.mod, a workflow check, a boundary check that also fails
-# for a package without a probe or a linter that did not finish, and a
-# vulnerability scan that always covers the standard library.
+# for an incomplete probe or a linter that did not finish, and a vulnerability
+# scan that always covers the standard library.
 # Project-specific values and targets are in project.mk.
 #
 # Lint policy: https://github.com/BonzTM/coding-handbook/blob/main/golang/quality/linting.md
@@ -51,10 +51,8 @@ lint: ## Run golangci-lint.
 # Exit status 1 of golangci-lint means "issues found". Every other status means
 # that the linter did not finish, and its report is then not a proof.
 boundary-check: ## Prove that the import rules reject every import of the probes.
-	@missing="$$(go list -f '{{.Dir}}' ./... | while read -r dir; do \
-		if [ ! -f "$$dir/boundaryprobe/probe.go" ]; then echo "$$dir"; fi; done)"; \
-	if [ -n "$$missing" ]; then echo "packages without boundaryprobe/probe.go:"; echo "$$missing"; exit 1; fi; \
-	planted="$$(grep -HnE '^[[:space:]]+_ "' cmd/*/boundaryprobe/probe.go internal/*/boundaryprobe/probe.go \
+	@scripts/check-probes.sh
+	@planted="$$(grep -HnE '^[[:space:]]+_ "' cmd/*/boundaryprobe/probe.go internal/*/boundaryprobe/probe.go \
 		| cut -d: -f1,2 | sort -u)"; \
 	status=0; \
 	out="$$($(TOOL) golangci-lint run --build-tags boundaryprobe --enable-only depguard \

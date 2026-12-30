@@ -57,6 +57,9 @@ func runReplay(t *testing.T) ([]replayCall, replayOutput) {
 	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("bun not on PATH; CI must replay the OpenCode plugin")
+		}
 		t.Skip("bun not on PATH; skipping OpenCode plugin replay")
 	}
 	tmp := t.TempDir()
