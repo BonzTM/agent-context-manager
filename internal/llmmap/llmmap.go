@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -45,6 +47,13 @@ type Processor func(ctx context.Context, item json.RawMessage, attempt int, feed
 // Validator checks an output. A nil return means valid.
 type Validator func(json.RawMessage) error
 
+// SettingsError reports a wrong setting or path of the caller, found before any
+// work starts.
+type SettingsError struct{ err error }
+
+func (e SettingsError) Error() string { return e.err.Error() }
+func (e SettingsError) Unwrap() error { return e.err }
+
 // Mapper runs a Processor with bounded resources and durable item states.
 type Mapper struct {
 	Concurrency    int
@@ -82,8 +91,6 @@ type Result struct {
 type ItemStatus string
 
 const (
-	// ItemPending represents an item that has not started processing.
-	ItemPending ItemStatus = "pending"
 	// ItemRunning represents an item with a durable attempt in progress.
 	ItemRunning ItemStatus = "running"
 	// ItemCompleted represents an item with validated output.
@@ -147,7 +154,7 @@ type workerPool struct {
 func (mapper *Mapper) Run(ctx context.Context, inputPath, outputPath string) (Result, error) {
 	settings, err := mapper.settings(outputPath)
 	if err != nil {
-		return Result{}, err
+		return Result{}, SettingsError{err}
 	}
 	if pathErr := distinctPaths(inputPath, outputPath); pathErr != nil {
 		return Result{}, pathErr
@@ -228,7 +235,7 @@ func distinctPaths(inputPath, outputPath string) error {
 		return fmt.Errorf("llmmap: resolve output: %w", err)
 	}
 	if filepath.Clean(input) == filepath.Clean(output) {
-		return errors.New("llmmap: input and output must be different files")
+		return SettingsError{errors.New("llmmap: input and output must be different files")}
 	}
 	return nil
 }
@@ -605,10 +612,49 @@ func (store stateStore) load(index int) (ItemState, error) {
 	if err != nil {
 		return state, err
 	}
-	if err := json.Unmarshal(content, &state); err != nil {
-		return state, fmt.Errorf("llmmap: decode item state %d: %w", index, err)
+	if err := decodeItemState(content, &state); err != nil {
+		return state, fmt.Errorf("llmmap: decode item state %d: %w; to start again, remove %s", index, err, store.dir)
 	}
 	return state, nil
+}
+
+// decodeItemState rejects a state that this version does not fully understand.
+// Output is a value of the model, which can repeat a member or hold damaged
+// text, so only the members of the state itself must be unique.
+func decodeItemState(content []byte, state *ItemState) error {
+	tolerant := jsonv2.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	var members uniqueMembers
+	if err := jsonv2.Unmarshal(content, &members, tolerant); err != nil {
+		return err
+	}
+	return jsonv2.Unmarshal(content, state, tolerant, jsonv2.RejectUnknownMembers(true))
+}
+
+// uniqueMembers accepts a JSON object whose own member names are unique. It does
+// not look into the values.
+type uniqueMembers struct{}
+
+// UnmarshalJSONFrom implements jsonv2.UnmarshalerFrom.
+func (*uniqueMembers) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	if _, err := decoder.ReadToken(); err != nil { // the opening brace
+		return err
+	}
+	seen := make(map[string]bool)
+	for kind := decoder.PeekKind(); kind == jsontext.KindString; kind = decoder.PeekKind() {
+		name, err := decoder.ReadToken()
+		if err != nil {
+			return err
+		}
+		if seen[name.String()] {
+			return fmt.Errorf("%w %q", jsontext.ErrDuplicateName, name.String())
+		}
+		seen[name.String()] = true
+		if err := decoder.SkipValue(); err != nil {
+			return err
+		}
+	}
+	_, err := decoder.ReadToken() // the closing brace
+	return err
 }
 
 func (store stateStore) save(state ItemState) error {
@@ -621,8 +667,8 @@ func readManifest(path string) (runManifest, error) {
 	if err != nil {
 		return manifest, err
 	}
-	if err := json.Unmarshal(content, &manifest); err != nil {
-		return manifest, fmt.Errorf("llmmap: decode manifest: %w", err)
+	if err := jsonv2.Unmarshal(content, &manifest, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return manifest, fmt.Errorf("llmmap: decode manifest: %w; to start again, remove %s", err, filepath.Dir(path))
 	}
 	return manifest, nil
 }

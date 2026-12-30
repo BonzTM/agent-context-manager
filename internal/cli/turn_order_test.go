@@ -24,7 +24,7 @@ const helperProcessEnv = "ACM_TEST_HELPER_PROCESS"
 // as real parallel processes.
 func TestMain(m *testing.M) {
 	if os.Getenv(helperProcessEnv) == "1" {
-		os.Exit(Execute(context.Background()))
+		os.Exit(Execute(context.Background(), os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }

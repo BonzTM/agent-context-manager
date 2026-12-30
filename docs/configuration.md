@@ -14,6 +14,16 @@ These are available on every command:
 | `--log-level` | `ACM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 | `--log-json` | `ACM_LOG_JSON` | `false` | Emit JSON logs instead of text |
 
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success |
+| `1` | Failure |
+| `2` | Wrong usage: an unknown command or flag, or a wrong flag value or argument |
+
+`acm hook` never exits 2. See [Hook failures](integrations.md#hook-failures).
+
 ## Database path resolution
 
 Every session of a project uses one database. `acm` selects it in this order:
@@ -284,7 +294,9 @@ Cancellation or a process failure leaves resume state in place and does not
 publish a partial output. Re-run the identical command to process only
 unfinished items and assemble one ordered result per input. Changing the input,
 processor contract, attempts, or byte limits requires removing the old state or
-choosing another `--state-dir`. A successful run removes its state directory.
+choosing another `--state-dir`. A state file with an unknown or duplicate member,
+for example from a newer version, also stops the run. A successful run removes its
+state directory.
 
 The `claude-agent` and `codex-agent` processors run a full host-agent loop for
 each attempt. Claude receives only `Read`, `Glob`, and `Grep`, plan permissions,

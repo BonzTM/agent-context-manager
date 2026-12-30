@@ -36,6 +36,9 @@ const (
 	EnvClaudeProjectDir = "CLAUDE_PROJECT_DIR"
 )
 
+// ErrLogLevel reports a log level that does not exist.
+var ErrLogLevel = errors.New("invalid log level")
+
 // Options are the raw inputs gathered from CLI flags before resolution. The
 // zero value is valid and selects fully defaulted behavior.
 type Options struct {
@@ -158,7 +161,7 @@ func parseLevel(s string) (slog.Level, error) {
 	// slog.Level implements encoding.TextUnmarshaler and accepts
 	// debug/info/warn/error (case-insensitive).
 	if err := level.UnmarshalText([]byte(s)); err != nil {
-		return 0, fmt.Errorf("config: invalid log level %q: %w", s, err)
+		return 0, fmt.Errorf("config: %w %q: %w", ErrLogLevel, s, err)
 	}
 	return level, nil
 }

@@ -16,6 +16,12 @@ import (
 
 func newTestService(t *testing.T) *core.Service {
 	t.Helper()
+	service, _ := newStoredService(t)
+	return service
+}
+
+func newStoredService(t *testing.T) (*core.Service, *store.SQLite) {
+	t.Helper()
 	ctx := context.Background()
 	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "acm.db"))
 	if err != nil {
@@ -26,7 +32,8 @@ func newTestService(t *testing.T) *core.Service {
 		t.Fatalf("migrate: %v", err)
 	}
 	clock := testutil.NewFakeClock(time.Date(2026, 6, 18, 12, 0, 0, 0, time.UTC))
-	return core.NewService(store.NewSQLite(db, clock), clock, tokens.Heuristic{}, nil)
+	sq := store.NewSQLite(db, clock)
+	return core.NewService(sq, clock, tokens.Heuristic{}, nil), sq
 }
 
 func TestIngestIsIdempotent(t *testing.T) {
@@ -112,7 +119,7 @@ func TestIngestRejectsInvalidAgent(t *testing.T) {
 
 func TestSearchAndDescribe(t *testing.T) {
 	ctx := context.Background()
-	svc := newTestService(t)
+	svc, sq := newStoredService(t)
 
 	res, err := svc.Ingest(ctx, core.IngestRequest{
 		Agent:     core.AgentOpenCode,
@@ -126,7 +133,7 @@ func TestSearchAndDescribe(t *testing.T) {
 		t.Fatalf("ingest: %v", err)
 	}
 
-	hits, err := svc.Search(ctx, core.SearchQuery{Text: "database"})
+	hits, err := sq.SearchMessages(ctx, core.SearchQuery{Text: "database"})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -138,7 +145,7 @@ func TestSearchAndDescribe(t *testing.T) {
 	}
 
 	// Substring search finds the index mention.
-	sub, err := svc.Search(ctx, core.SearchQuery{Text: "tenant_id", Mode: core.SearchSubstr})
+	sub, err := sq.SearchMessages(ctx, core.SearchQuery{Text: "tenant_id", Mode: core.SearchSubstr})
 	if err != nil {
 		t.Fatalf("substr search: %v", err)
 	}
@@ -146,7 +153,7 @@ func TestSearchAndDescribe(t *testing.T) {
 		t.Fatalf("substr hits = %d, want 1", len(sub))
 	}
 
-	got, err := svc.DescribeMessage(ctx, sub[0].Message.ID)
+	got, err := sq.GetMessage(ctx, sub[0].Message.ID)
 	if err != nil {
 		t.Fatalf("describe: %v", err)
 	}
@@ -157,8 +164,8 @@ func TestSearchAndDescribe(t *testing.T) {
 
 func TestDescribeMissingReturnsNotFound(t *testing.T) {
 	ctx := context.Background()
-	svc := newTestService(t)
-	_, err := svc.DescribeMessage(ctx, "msg_does_not_exist")
+	_, sq := newStoredService(t)
+	_, err := sq.GetMessage(ctx, "msg_does_not_exist")
 	if !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("err = %v, want errors.Is core.ErrNotFound (the sentinel must survive wrapping)", err)
 	}

@@ -56,11 +56,11 @@ func newBackfillCmd(a *app) *cobra.Command {
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, ids []string) error {
 			if maxConversations <= 0 || maxTranscripts <= 0 {
-				return errors.New("backfill: limits must be positive")
+				return usagef("backfill: limits must be positive")
 			}
 			agent := core.Agent(agentName)
 			if agent != "" && !hasTranscripts(agent) {
-				return fmt.Errorf("backfill: --agent %q has no transcripts to read (want claude-code|codex|antigravity)", agentName)
+				return usagef("backfill: --agent %q has no transcripts to read (want claude-code|codex|antigravity)", agentName)
 			}
 			return runBackfill(cmd, a, backfillScope{agent: agent, ids: ids, maxConversations: maxConversations, maxTranscripts: maxTranscripts}, apply)
 		},

@@ -9,9 +9,9 @@ package cli
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -39,42 +39,20 @@ const (
 // the root PersistentPreRunE (config + logger) and exposes openStore for the
 // commands that need the database.
 type app struct {
-	opts   config.Options
-	cfg    config.Config
-	logger *slog.Logger
-	policy *privacy.Policy
+	// accepted is set when cobra has accepted the command, its flags and the number
+	// of its arguments. An error before that is wrong usage.
+	accepted bool
+	clock    core.Clock // shared by the store, the service and the engine
+	opts     config.Options
+	cfg      config.Config
+	logger   *slog.Logger
+	policy   *privacy.Policy
 }
 
-// Execute builds the root command, runs it against ctx (the signal-cancelled
-// root context from main), and logs any failure exactly once through the
-// configured logger — so --log-json and --log-level apply to the boundary log
-// too. It returns the process exit code.
-func Execute(ctx context.Context) int {
-	a := &app{}
-	if err := newRootCmdWith(a).ExecuteContext(ctx); err != nil {
-		logger := a.logger
-		if logger == nil {
-			// Config load failed before the logger existed; fall back to defaults.
-			logger = newLogger(config.Config{LogLevel: slog.LevelInfo})
-		}
-		logger.Error("acm failed", "error", fmt.Errorf("acm: %w", err))
-		return 1
-	}
-	return 0
-}
+func newApp() *app { return &app{clock: clock} }
 
-// newRootCmd builds the command tree with a fresh app holder (test entrypoint).
-func newRootCmd() *cobra.Command {
-	return newRootCmdWith(&app{})
-}
-
-// newRootCmdWith builds the command tree around an existing app holder so the
-// caller (Execute) can reach the configured logger after a failed run.
-func newRootCmdWith(a *app) *cobra.Command {
-	root := &cobra.Command{
-		Use:   "acm",
-		Short: "Lossless long-context management for AI coding agents",
-		Long: `acm (agent-context-manager) is a local, lossless long-context manager for AI
+// rootLong is the help text of acm itself.
+const rootLong = `acm (agent-context-manager) is a local, lossless long-context manager for AI
 coding agents — Claude Code, Codex, OpenCode, and Antigravity.
 
 It records every privacy-policy-permitted conversation in a per-project SQLite
@@ -95,19 +73,33 @@ Concepts:
 The database is resolved from --db, then $ACM_DB, then the project of the session
 directory. In a git repository that is the main checkout, so linked worktrees
 share it; elsewhere it is the nearest ancestor .acm/ directory below $HOME.
-Run 'acm <command> --help' for full details on any command.`,
-		Example: `  acm init claude-code           # wire up an agent
+Run 'acm <command> --help' for full details on any command.`
+
+const rootExample = `  acm init claude-code           # wire up an agent
   acm grep "auth refactor"       # search the full history
   acm compact                    # compact under the token budget
-  acm expand sum_1a2b3c          # recover a summary's verbatim sources`,
+  acm expand sum_1a2b3c          # recover a summary's verbatim sources`
+
+// newRootCmdWith builds the command tree around an existing app holder so the
+// caller (Execute) can reach the configured logger after a failed run.
+func newRootCmdWith(a *app) *cobra.Command {
+	root := &cobra.Command{
+		Use:     "acm",
+		Short:   "Lossless long-context management for AI coding agents",
+		Long:    rootLong,
+		Example: rootExample,
 		// Errors are logged once in main; cobra should neither print them nor
 		// dump usage on a runtime (non-usage) failure.
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			a.accepted = true
 			cfg, policy, err := loadScope(a.opts)
 			// Set the logger on failure too: Execute reports the error through it.
-			a.cfg, a.policy, a.logger = cfg, policy, newLogger(cfg)
+			a.cfg, a.policy, a.logger = cfg, policy, newLogger(cmd.ErrOrStderr(), cfg)
+			if errors.Is(err, config.ErrLogLevel) && a.opts.LogLevel != "" {
+				return usageError{err}
+			}
 			return err
 		},
 	}
@@ -117,6 +109,12 @@ Run 'acm <command> --help' for full details on any command.`,
 	pf.StringVar(&a.opts.LogLevel, "log-level", "", "log level: debug|info|warn|error (default info)")
 	pf.BoolVar(&a.opts.LogJSON, "log-json", false, "emit JSON logs instead of text")
 
+	addCommandGroups(root)
+	addCommands(root, a)
+	return root
+}
+
+func addCommandGroups(root *cobra.Command) {
 	root.AddGroup(
 		&cobra.Group{ID: groupSetup, Title: "Setup & Integration:"},
 		&cobra.Group{ID: groupCapture, Title: "Capture & Recall:"},
@@ -127,7 +125,9 @@ Run 'acm <command> --help' for full details on any command.`,
 	)
 	root.SetHelpCommandGroupID(groupDiagnostics)
 	root.SetCompletionCommandGroupID(groupDiagnostics)
+}
 
+func addCommands(root *cobra.Command, a *app) {
 	root.AddCommand(
 		newVersionCmd(),
 		newDoctorCmd(a),
@@ -152,10 +152,10 @@ Run 'acm <command> --help' for full details on any command.`,
 		newInitCmd(a),
 		newMapCmd(a),
 	)
-	return root
 }
 
-// clock is the single time source shared by the store, service, and engine.
+// clock is the time source of a new command tree. Commands use app.clock. Two
+// files still read this variable directly: hook.go and opencode_context.go.
 var clock core.Clock = core.SystemClock{}
 
 // newStore opens (and migrates) the database, returning the SQLite store and
@@ -165,7 +165,7 @@ func (a *app) newStore(ctx context.Context) (*store.SQLite, *store.DB, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return store.NewSQLite(db, clock), db, nil
+	return store.NewSQLite(db, a.clock), db, nil
 }
 
 // newService wires the core service over the store.
@@ -178,7 +178,7 @@ func (a *app) newService(ctx context.Context) (*core.Service, *store.DB, error) 
 }
 
 func (a *app) coreService(sq *store.SQLite) *core.Service {
-	return core.NewService(sq, clock, tokens.Heuristic{}, a.logger, a.policy)
+	return core.NewService(sq, a.clock, tokens.Heuristic{}, a.logger, a.policy)
 }
 
 // newEngine wires the compaction engine over the store with the given config.
@@ -199,7 +199,7 @@ func (a *app) newCompactor(sq *store.SQLite, cfg engine.Config, summarizer core.
 		summarizer = summarize.Deterministic{}
 	}
 	filesDir := filepath.Join(filepath.Dir(a.cfg.DBPath), "files")
-	return engine.New(sq, summarizer, tokens.Heuristic{}, clock, cfg, filesDir, a.logger)
+	return engine.New(sq, summarizer, tokens.Heuristic{}, a.clock, cfg, filesDir, a.logger)
 }
 
 // summarizerByName builds the configured summarizer. "claude"/"codex" reuse the
@@ -214,7 +214,7 @@ func summarizerByName(name string) (core.Summarizer, error) {
 	case "codex":
 		return summarize.Codex(summarize.ExecRunner, det), nil
 	default:
-		return nil, fmt.Errorf("unknown summarizer %q (want deterministic|claude|codex)", name)
+		return nil, usagef("unknown summarizer %q (want deterministic|claude|codex)", name)
 	}
 }
 
@@ -233,15 +233,15 @@ func (a *app) openStore(ctx context.Context) (*store.DB, error) {
 	return db, nil
 }
 
-// newLogger builds the single structured logger for the process, writing to
-// stderr so command stdout stays reserved for machine-readable command output.
-func newLogger(cfg config.Config) *slog.Logger {
+// newLogger builds the single structured logger for the process. Commands
+// give it stderr so command stdout stays reserved for machine-readable command output.
+func newLogger(out io.Writer, cfg config.Config) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	var h slog.Handler
 	if cfg.LogJSON {
-		h = slog.NewJSONHandler(os.Stderr, opts)
+		h = slog.NewJSONHandler(out, opts)
 	} else {
-		h = slog.NewTextHandler(os.Stderr, opts)
+		h = slog.NewTextHandler(out, opts)
 	}
 	return slog.New(h)
 }

@@ -1,6 +1,6 @@
 # 6. Decode host JSON tolerantly and acm-owned JSON strictly
 
-- Status: Accepted. The strict part is not implemented yet.
+- Status: Accepted
 - Date: 2026-12-29
 
 ## Context
@@ -40,18 +40,24 @@ duplicates and damaged text must not stop capture. After decoding, validate the
 fields that `acm` uses.
 
 **Strict about duplicates: host configuration that acm rewrites.**
-`internal/install` decodes a file into a map and writes the map back. A
-duplicate member silently disappears in that step. Use `encoding/json/v2`
-there, so that `acm` refuses the file and leaves it unchanged. Keep unknown
-members, because they belong to the host.
+A file with a duplicate member has no single meaning, and a map keeps only one
+of the two. `internal/install` decodes with `encoding/json/v2`, refuses such a
+file and leaves it unchanged. It then inserts acm's entries into the text and
+never encodes the file again. Encoding would reorder the members, round large
+numbers and change the layout. Unknown members belong to the host and stay.
 
-**Strict: formats that acm owns.** Use `encoding/json/v2` with
-`RejectUnknownMembers(true)` for:
+**Strict: the state of `acm map`.** The manifest and the item state use
+`encoding/json/v2` with `RejectUnknownMembers(true)`. A file that this version
+does not understand must not resume. The output inside an item state is a value
+of the model, so its own duplicates and damaged text stay allowed.
 
-- `acm ingest`: a misspelled `external_id` now disables replay protection
-  without a message;
-- the manifest and the item state of `acm map`: a file that this version does
-  not understand must not resume.
+**Strict about duplicates, with a warning for unknown members: `acm ingest`.**
+Its main client is the installed OpenCode plugin, which can be older or newer
+than the binary. The plugin ignores the exit code and stderr, so an error for an
+unknown member would lose every message without a sign. `acm` stores the message
+and writes a warning that names the member, such as a misspelled `external_id`.
+Invalid UTF-8 is replaced with U+FFFD, because OpenCode tool output can hold it.
+A duplicate member is an error. `JSON.stringify` in the plugin never writes one.
 
 **`acm opencode-context` stays tolerant.** The plugin is ours, but an installed
 plugin can be older or newer than the binary, and its content comes from
@@ -62,8 +68,10 @@ OpenCode.
 - A host can add or repeat a field without a loss of capture.
 - An ambiguous host payload is read with the last value. That is acceptable,
   because no authorization decision depends on it.
-- The strict part changes behavior for users of `acm ingest`. It needs tests for
-  unknown and duplicate members, and a changelog entry.
+- `acm ingest` now rejects duplicate members, and member names are
+  case-sensitive.
+- `acm init --global` refuses a file whose `hooks`, `permissions` or `acm` member
+  has an unexpected type. Before, it replaced the member.
 - Review this decision when a host publishes a versioned schema.
 
 ## Alternatives considered
@@ -73,5 +81,7 @@ OpenCode.
 - **v2 with `AllowDuplicateNames`, `AllowInvalidUTF8` and
   `MatchCaseInsensitiveNames`:** it restores the tolerant behavior with more
   code and no gain.
+- **`RejectUnknownMembers(true)` for `acm ingest`:** a newer plugin with one new
+  member would lose all capture.
 - **`encoding/json` everywhere:** it keeps the silent loss in host configuration
   and in `acm ingest`.

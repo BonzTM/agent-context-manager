@@ -43,7 +43,7 @@ func (a *app) hookFailuresPath() string {
 // thing that failed. It never creates the state directory.
 func (a *app) recordHookFailure(agent core.Agent, event string, err error) {
 	a.logger.Error("hook failed; the host continues", "agent", agent, "event", event, "error", err)
-	record := hookFailureRecord{At: clock.Now().UTC(), Agent: agent, Event: event, Stage: "unknown"}
+	record := hookFailureRecord{At: a.clock.Now().UTC(), Agent: agent, Event: event, Stage: "unknown"}
 	if failure, ok := errors.AsType[hookFailure](err); ok {
 		record.Stage = failure.stage
 	}
@@ -83,7 +83,7 @@ func (a *app) hookFailureWarning() string {
 	}
 	defer func() { _ = file.Close() }()
 	var latest hookFailureRecord
-	count, since := 0, clock.Now().Add(-hookFailuresReported)
+	count, since := 0, a.clock.Now().Add(-hookFailuresReported)
 	for lines := bufio.NewScanner(file); lines.Scan(); {
 		var record hookFailureRecord
 		if json.Unmarshal(lines.Bytes(), &record) != nil || record.At.Before(since) {

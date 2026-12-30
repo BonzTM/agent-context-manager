@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -41,29 +40,34 @@ func newCompactCmd(a *app) *cobra.Command {
   acm compact --model-context-tokens 1000000 --soft-fraction 0.5`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if vErr := cfg.Validate(); vErr != nil {
-				return vErr
+				return usageError{vErr}
 			}
 			return runCompact(cmd, a, cfg, options, args)
 		},
 	}
-	cmd.Flags().IntVar(&cfg.ModelContextTokens, "model-context-tokens", cfg.ModelContextTokens, "the host model's context window in tokens")
-	cmd.Flags().Float64Var(&cfg.SoftFraction, "soft-fraction", cfg.SoftFraction, "compact when the window exceeds this fraction of the model window")
-	cmd.Flags().Float64Var(&cfg.HardFraction, "hard-fraction", cfg.HardFraction, "warn when a finished pass is still above this fraction of the model window")
-	cmd.Flags().IntVar(&cfg.FreshTailMessages, "fresh-tail", cfg.FreshTailMessages, "most recent messages always kept raw")
-	cmd.Flags().IntVar(&cfg.FreshTailTokens, "fresh-tail-tokens", cfg.FreshTailTokens, "minimum recent conversational tokens kept raw")
-	cmd.Flags().IntVar(&cfg.LeafChunkTokens, "leaf-chunk-tokens", cfg.LeafChunkTokens, "max source tokens folded into one leaf summary")
-	cmd.Flags().IntVar(&cfg.LeafTargetTokens, "leaf-target-tokens", cfg.LeafTargetTokens, "target size of a leaf summary (keep well under leaf-chunk-tokens)")
-	cmd.Flags().IntVar(&cfg.CondensedTargetTokens, "condensed-target-tokens", cfg.CondensedTargetTokens, "target size of a condensed summary")
-	cmd.Flags().IntVar(&cfg.CondenseFanout, "condense-fanout", cfg.CondenseFanout, "same-depth summaries folded into one condensed node")
-	cmd.Flags().IntVar(&cfg.CondenseChunkTokens, "condense-chunk-tokens", cfg.CondenseChunkTokens, "maximum source tokens folded into one condensed node")
-	cmd.Flags().IntVar(&cfg.MaxDepth, "max-depth", cfg.MaxDepth, "maximum condensed-summary depth")
-	cmd.Flags().IntVar(&cfg.TruncateTokens, "truncate-tokens", cfg.TruncateTokens, "deterministic fallback summary size")
-	cmd.Flags().IntVar(&cfg.LargeFileThreshold, "large-file-threshold", cfg.LargeFileThreshold, "offload compacted messages above this token count (0 disables)")
-	cmd.Flags().IntVar(&cfg.MaxIterations, "max-iterations", cfg.MaxIterations, "maximum compaction operations per conversation")
+	bindEngineFlags(cmd, &cfg)
 	cmd.Flags().StringVar(&options.summarizer, "summarizer", core.SummarizerDeterministic, "summarizer: deterministic|claude|codex")
 	cmd.Flags().BoolVar(&options.upgrade, "upgrade", false, "regenerate existing lower-quality summaries in place instead of compacting")
 	cmd.Flags().IntVar(&options.maxUpgrades, "max-upgrades", 0, "summaries tried by one --upgrade run, at most 10000 (default 50 with a model, 5000 without)")
 	return cmd
+}
+
+func bindEngineFlags(cmd *cobra.Command, cfg *engine.Config) {
+	flags := cmd.Flags()
+	flags.IntVar(&cfg.ModelContextTokens, "model-context-tokens", cfg.ModelContextTokens, "the host model's context window in tokens")
+	flags.Float64Var(&cfg.SoftFraction, "soft-fraction", cfg.SoftFraction, "compact when the window exceeds this fraction of the model window")
+	flags.Float64Var(&cfg.HardFraction, "hard-fraction", cfg.HardFraction, "warn when a finished pass is still above this fraction of the model window")
+	flags.IntVar(&cfg.FreshTailMessages, "fresh-tail", cfg.FreshTailMessages, "most recent messages always kept raw")
+	flags.IntVar(&cfg.FreshTailTokens, "fresh-tail-tokens", cfg.FreshTailTokens, "minimum recent conversational tokens kept raw")
+	flags.IntVar(&cfg.LeafChunkTokens, "leaf-chunk-tokens", cfg.LeafChunkTokens, "max source tokens folded into one leaf summary")
+	flags.IntVar(&cfg.LeafTargetTokens, "leaf-target-tokens", cfg.LeafTargetTokens, "target size of a leaf summary (keep well under leaf-chunk-tokens)")
+	flags.IntVar(&cfg.CondensedTargetTokens, "condensed-target-tokens", cfg.CondensedTargetTokens, "target size of a condensed summary")
+	flags.IntVar(&cfg.CondenseFanout, "condense-fanout", cfg.CondenseFanout, "same-depth summaries folded into one condensed node")
+	flags.IntVar(&cfg.CondenseChunkTokens, "condense-chunk-tokens", cfg.CondenseChunkTokens, "maximum source tokens folded into one condensed node")
+	flags.IntVar(&cfg.MaxDepth, "max-depth", cfg.MaxDepth, "maximum condensed-summary depth")
+	flags.IntVar(&cfg.TruncateTokens, "truncate-tokens", cfg.TruncateTokens, "deterministic fallback summary size")
+	flags.IntVar(&cfg.LargeFileThreshold, "large-file-threshold", cfg.LargeFileThreshold, "offload compacted messages above this token count (0 disables)")
+	flags.IntVar(&cfg.MaxIterations, "max-iterations", cfg.MaxIterations, "maximum compaction operations per conversation")
 }
 
 const (
@@ -79,7 +83,7 @@ type compactOptions struct {
 
 func runCompact(cmd *cobra.Command, a *app, cfg engine.Config, options compactOptions, ids []string) error {
 	if options.maxUpgrades < 0 || (options.maxUpgrades > 0 && !options.upgrade) {
-		return errors.New("compact: --max-upgrades must be positive and needs --upgrade")
+		return usagef("compact: --max-upgrades must be positive and needs --upgrade")
 	}
 	summarizer, err := summarizerByName(options.summarizer)
 	if err != nil {

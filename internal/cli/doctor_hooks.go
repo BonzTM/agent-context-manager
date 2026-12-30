@@ -106,6 +106,28 @@ func checkCodexHooks(path string) ([]string, error) {
 	return missingHookFindings(core.AgentCodex, "Codex", present), nil
 }
 
+// codexTrust is the state that Codex keeps for one hook.
+type codexTrust struct {
+	TrustedHash string `toml:"trusted_hash"`
+	Enabled     *bool  `toml:"enabled"`
+}
+
+// readCodexTrust reads [hooks.state] by key. A missing file holds no trust; ok is
+// false for a file that cannot be read.
+func readCodexTrust(path string) (trust map[string]codexTrust, ok bool) {
+	content, err := readBoundedConfig(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, false
+	}
+	var config struct {
+		Hooks struct {
+			State map[string]codexTrust `toml:"state"`
+		} `toml:"hooks"`
+	}
+	_, err = toml.Decode(string(content), &config)
+	return config.Hooks.State, err == nil
+}
+
 // codexTrustWarning names the acm hooks that Codex skips. The keys under
 // [hooks.state] in config.toml ("<file>:<event>:<entry>:<command>") were observed
 // with codex-cli 0.180.0 and are not documented, so this is only a warning. A
@@ -116,19 +138,8 @@ func codexTrustWarning(codexDir string) string {
 	if err != nil {
 		return "" // checkCodexHooks reports it
 	}
-	content, err := readBoundedConfig(filepath.Join(codexDir, "config.toml"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return ""
-	}
-	var config struct {
-		Hooks struct {
-			State map[string]struct {
-				TrustedHash string `toml:"trusted_hash"`
-				Enabled     *bool  `toml:"enabled"`
-			} `toml:"state"`
-		} `toml:"hooks"`
-	}
-	if _, err := toml.Decode(string(content), &config); err != nil {
+	trust, ok := readCodexTrust(filepath.Join(codexDir, "config.toml"))
+	if !ok {
 		return ""
 	}
 	var skipped []string
@@ -138,9 +149,9 @@ func codexTrustWarning(codexDir string) string {
 			continue
 		}
 		position := fmt.Sprintf(":%s:%d:%d", snakeCase(spec.Event), entry, command)
-		state, recorded := config.Hooks.State[hooksPath+position]
+		state, recorded := trust[hooksPath+position]
 		if resolved, rErr := filepath.EvalSymlinks(hooksPath); !recorded && rErr == nil {
-			state = config.Hooks.State[resolved+position]
+			state = trust[resolved+position]
 		}
 		if state.TrustedHash == "" || (state.Enabled != nil && !*state.Enabled) {
 			skipped = append(skipped, spec.Event)

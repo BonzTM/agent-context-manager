@@ -51,7 +51,7 @@ func newScrubCmd(a *app) *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if backup != "" && !apply {
-				return errors.New("scrub: --backup requires --apply")
+				return usagef("scrub: --backup requires --apply")
 			}
 			s := &scrubber{app: a, policy: a.policy, apply: apply, allowActive: allowActive, out: cmd.OutOrStdout()}
 			return runScrub(cmd, s, backup)
@@ -170,7 +170,7 @@ func (a *app) checkVacuum(ctx context.Context, sq *store.SQLite, allowActive boo
 		if err != nil {
 			return err
 		}
-		if age := clock.Now().Sub(last); age < activeWindow {
+		if age := a.clock.Now().Sub(last); age < activeWindow {
 			return fmt.Errorf("an agent captured a message %s ago; stop your agents and wait %s, or pass --allow-active and accept that a hook can lose its message during VACUUM",
 				age.Round(time.Second), activeWindow)
 		}

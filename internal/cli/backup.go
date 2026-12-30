@@ -34,7 +34,7 @@ func newBackupCmd(a *app) *cobra.Command {
 			if len(args) == 1 {
 				dest = args[0]
 			} else {
-				stamp := clock.Now().UTC().Format("20060102-150405.000000000")
+				stamp := a.clock.Now().UTC().Format("20060102-150405.000000000")
 				dest = filepath.Join(filepath.Dir(a.cfg.DBPath), "backups", "acm-"+stamp+".db")
 			}
 			if err := backupDatabase(ctx, db, dest); err != nil {

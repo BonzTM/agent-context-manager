@@ -150,7 +150,7 @@ func (a *app) recoverSession(ctx context.Context, sq *store.SQLite, capture agen
 // about the messages that Claude Code kept. It never waits for the transcript.
 func (a *app) claudeLiveContext(ctx context.Context, sq *store.SQLite, conversationID, transcript string, compaction core.HostCompaction) (agents.LiveContext, error) {
 	live := agents.LiveContext{Summary: compaction.Summary, TailUnknown: true}
-	since := clock.Now().Add(-unknownStart)
+	since := a.clock.Now().Add(-unknownStart)
 	if compaction.Epoch > 0 {
 		since = time.UnixMilli(compaction.Epoch).Add(-transcriptLag)
 	}
