@@ -40,6 +40,16 @@ func classifyKey(key string) keyKind {
 		return keyNone
 	}
 	last := words[len(words)-1]
+	if singular := pluralWords[last]; singular != "" {
+		last = singular
+		words[len(words)-1] = singular
+		if singular == "token" && !isTokenOwner(words) {
+			return keyWeak // max_tokens, input_tokens
+		}
+		if singular == "key" && len(words) < 2 {
+			return keyNone
+		}
+	}
 	switch last {
 	case "authorization":
 		return keyAuthorization
@@ -51,6 +61,13 @@ func classifyKey(key string) keyKind {
 		return multiWord(key, words)
 	case "auth", "credential":
 		return keyWeak
+	case "data":
+		if len(words) >= 2 && words[len(words)-2] == "key" {
+			return keyStrong // client-key-data in a kubeconfig
+		}
+		return keyNone
+	case "dockerconfigjson", "dockercfg":
+		return keyStrong
 	case "base":
 		if len(words) >= 3 && words[len(words)-3] == "secret" {
 			return keyStrong
@@ -69,11 +86,18 @@ func classifyKey(key string) keyKind {
 // allocation; the scanner asks about every colon and equals sign in the text.
 func plausibleSuffix(key string) bool {
 	switch strings.ToLower(key[len(key)-3:]) {
-	case "ord", "swd", "ase", "ret", "key", "ken", "ass", "pwd", "uth", "ial", "ion", "kie":
+	case "ord", "swd", "ase", "ret", "key", "ken", "ass", "pwd", "uth", "ial", "ion", "kie",
+		"rds", "ets", "als", "eds", "ens", "ses", "eys", "ata", "son", "cfg":
 		return true
 	default:
 		return false
 	}
+}
+
+// isTokenOwner reports whether the word before "tokens" makes them credentials
+// and not a count.
+func isTokenOwner(words []string) bool {
+	return len(words) > 1 && slices.Contains([]string{"access", "auth", "refresh", "bearer", "api", "session", "secret", "id"}, words[len(words)-2])
 }
 
 func multiWord(key string, words []string) keyKind {
@@ -92,7 +116,8 @@ func classifyKeyWord(key string, words []string) keyKind {
 	}
 	switch words[len(words)-2] {
 	case "api", "access", "secret", "private", "encryption", "signing", "auth", "account", "master",
-		"shared", "preshared", "service", "deploy", "license", "webhook", "admin":
+		"shared", "preshared", "service", "deploy", "license", "webhook", "admin",
+		"subscription", "storage", "session", "signature", "hmac", "jwt", "client":
 		return keyStrong
 	case "primary", "foreign", "public", "cache", "sort", "partition", "index", "registry", "map", "row", "object":
 		return keyNone

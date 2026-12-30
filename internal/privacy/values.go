@@ -115,7 +115,7 @@ func namesSecret(name string) bool {
 		return false
 	}
 	switch words[len(words)-1] {
-	case "password", "passwd", "secret", "token", "key", "credential", "credentials", "pass", "passphrase", "schema", "input", "field", "value":
+	case "password", "passwd", "secret", "token", "key", "credential", "credentials", "pass", "passphrase", "passwords", "secrets", "tokens", "keys", "schema", "input", "field", "value":
 		return true
 	default:
 		return false
@@ -157,10 +157,15 @@ func (r *redactor) keyedValue(kind keyKind, key, value string, form valueForm) (
 		return "", false
 	case keyWeak, keyStrong:
 	}
-	if !likelySecret(kind, value, form) {
+	if !likelySecret(kind, value, form) || (form.quoted && isCollectionPath(key, value)) {
 		return "", false
 	}
 	return r.marker(classCredential, key+"="+value)
+}
+
+// isCollectionPath recognizes "credentials": "~/.aws/credentials".
+func isCollectionPath(key, value string) bool {
+	return strings.HasSuffix(strings.ToLower(key), "s") && looksLikePath(value)
 }
 
 func (r *redactor) cookieValue(key, value string) (string, bool) {

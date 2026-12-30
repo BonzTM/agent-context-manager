@@ -50,13 +50,13 @@ Exclusion ignores `allow_values`.
 
 | Class | Recognizes |
 |---|---|
-| `private-key` | PEM and PGP private-key blocks, also truncated ones |
-| `credential` | Values of secret-like names: `password`, `api_key`, `clientSecret`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`; flags such as `--password X`; `curl -u`, `sshpass -p`, `mysql -p`; `.netrc` entries |
+| `private-key` | PEM and PGP private-key blocks, also truncated ones or in base64 as in a kubeconfig; private members of a JSON Web Key |
+| `credential` | Values of secret-like names: `password`, `api_key`, `clientSecret`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`, also as a YAML block, XML attribute or name/value pair; every member of `passwords`, `secrets`, `credentials` and of a Kubernetes Secret; flags such as `--password X`; password arguments of common programs, such as `curl -u`, `redis-cli -a`, `docker login -p` and `setx NAME X`; SQL `IDENTIFIED BY`; `.netrc` and `.pgpass` entries; password hashes |
 | `url-credential` | The password in `scheme://user:password@host`, or a token in `https://TOKEN@host` |
 | `auth-header`, `bearer-token` | `Authorization` values (the scheme word stays), and bearer tokens elsewhere |
 | `cookie` | `Cookie` and `Set-Cookie` values |
 | `aws-key`, `github-token`, `gitlab-token`, `npm-token`, `google-api-key`, `slack-token`, `vault-token`, `ceph-key`, `jwt` | Tokens with the format of that product |
-| `api-token` | Anthropic, OpenAI and other `sk-` keys, Stripe, SendGrid, DigitalOcean, Hugging Face, PyPI, Docker, Tailscale and age keys |
+| `api-token` | Tokens of about 50 other products with a fixed prefix or form, among them Anthropic, OpenAI, Stripe, Groq, xAI, Grafana, Linear, Shopify, Atlassian, Notion, Sentry, Telegram, Discord webhooks, Azure SAS signatures and age keys. The list is in `internal/privacy/tokens.go` |
 
 Markers such as `[REDACTED:api-token]` replace matches in message content, raw
 hook JSON, tool names and conversation titles. A session or event ID that
@@ -120,11 +120,21 @@ output states how long the final lock lasted.
    and leaves the old bytes in the source. See [Upgrading](upgrading.md).
 3. Make sure that the disk has free space of about twice the database size.
    SQLite needs it to rewrite the file. ACM checks this on Linux and macOS.
-4. Run `acm scrub --apply`. If it stops early, run it again; it continues after
-   the last completed batch.
+4. Run `acm scrub --apply`. If it stops early, run it again. It checks every
+   row again, and rows that are already clean are not rewritten.
 5. Delete old backups in `.acm/backups` when you no longer need them. A scrub
    does not change them, and they can still hold the secrets.
 6. Rotate every credential that was stored. A scrub does not make it safe again.
+
+Messages that another process stores during the run are checked too, before and
+after `VACUUM`. If messages arrive too fast for that, the command fails and does
+not report success.
+
+ACM rewrites a file only if it is its own offloaded file: a regular file named
+`files/<conversation-id>/<message-id>.txt`, next to the database or in a `.acm/`
+directory, without a symbolic link below that directory. The output counts other
+files that it found or that the database names, and leaves them alone. A rewritten
+file keeps its mode.
 
 A scrub covers messages, summaries, stored host summaries, titles, search indexes, large-file
 descriptions, and offloaded files. It keeps message IDs and identity hashes, so

@@ -97,10 +97,12 @@ func stringEnd(value string, start int) int {
 
 // jsonFrame is the walker's view of one open object or array.
 type jsonFrame struct {
-	array bool
-	key   string // current member name; an array inherits its own member name
-	named string // value of a sibling "name"/"key" member, as in Kubernetes env lists
-	flag  bool   // the previous array element was a flag such as --password
+	array   bool
+	key     string  // current member name; an array inherits its own member name
+	named   string  // value of a sibling "name"/"key" member, as in Kubernetes env lists
+	inherit keyKind // the object belongs to a collection such as "secrets"
+	redis   bool    // the array is a redis-cli command line
+	flag    bool    // the previous array element was a flag such as --password
 }
 
 // jsonWalker rewrites the strings and numbers of one valid JSON document while
@@ -125,9 +127,9 @@ func (r *redactor) json(document string, depth int) string {
 func (w *jsonWalker) token(index int) int {
 	switch c := w.source[index]; {
 	case c == '{':
-		w.push(jsonFrame{})
+		w.push(jsonFrame{inherit: w.collection()})
 	case c == '[':
-		w.push(jsonFrame{array: true, key: w.memberKey()})
+		w.push(jsonFrame{array: true, key: w.memberKey(), inherit: w.frame.inherit})
 	case c == '}' || c == ']':
 		w.pop()
 	case c == ',':
@@ -161,6 +163,18 @@ func (w *jsonWalker) memberKey() string {
 	return w.frame.key
 }
 
+// collection is the treatment of the object that opens as the current value.
+func (w *jsonWalker) collection() keyKind {
+	key := w.memberKey()
+	if kind := w.inheritedKind(key); kind != keyNone {
+		return kind
+	}
+	if key != "" && isNeutral(key) {
+		return keyNone
+	}
+	return w.frame.inherit
+}
+
 func (w *jsonWalker) stringToken(start int) int {
 	end := stringEnd(w.source, start)
 	token := w.source[start:end]
@@ -174,7 +188,8 @@ func (w *jsonWalker) stringToken(start int) int {
 	if !w.frame.array && (strings.EqualFold(w.frame.key, "name") || strings.EqualFold(w.frame.key, "key")) {
 		w.frame.named = decoded
 	}
-	w.frame.flag = w.frame.array && isSecretFlag(decoded)
+	w.frame.redis = w.frame.redis || (w.frame.array && strings.HasSuffix(decoded, "redis-cli"))
+	w.frame.flag = w.frame.array && (isSecretFlag(decoded) || (w.frame.redis && decoded == "-a"))
 	return end
 }
 
@@ -184,7 +199,15 @@ func (w *jsonWalker) stringValue(decoded string) string {
 		key = "password"
 	}
 	kind := classifyKey(key)
+	if w.webKey && isPrivateKeyMember(key, decoded) {
+		if marker, ok := w.marker(classPrivateKey, key+":"+decoded); ok {
+			return marker
+		}
+	}
 	if kind == keyNone {
+		if redacted, ok := w.inheritedValue(w.frame.inherit, key, decoded, valueForm{quoted: true}); ok {
+			return redacted
+		}
 		return w.text(decoded, w.depth+1)
 	}
 	if redacted, ok := w.keyedValue(kind, key, decoded, valueForm{quoted: true}); ok {
