@@ -43,7 +43,7 @@ func OpenReadOnly(ctx context.Context, path string) (*DB, error) {
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("store: ping sqlite read-only: %w", err)
 	}
-	return &DB{sql: sqldb, path: path}, nil
+	return &DB{sql: sqldb}, nil
 }
 
 // ListRehomeConversations returns every conversation with its size and recorded

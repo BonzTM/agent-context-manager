@@ -200,11 +200,10 @@ const summaryActive = "EXISTS (SELECT 1 FROM context_items ci WHERE ci.item_type
 // summarySearch builds the query for q. It returns "" when q has nothing to
 // search for.
 func summarySearch(q core.SearchQuery) (query string, args []any) {
-	text, order := q.Text, ""
+	text, order := q.Text, "s.conversation_id, s.earliest_seq"
 	if q.Mode == core.SearchSubstr {
 		query = "SELECT " + summaryColumns + ", '' AS snip, 0.0 AS score, " + summaryActive + fromSummaries +
 			" WHERE instr(lower(s.content), lower(?)) > 0"
-		order = "s.conversation_id, s.earliest_seq"
 	} else {
 		text = ftsMatchExpr(q.Text, q.Any)
 		query = "SELECT " + summaryColumns + ", snippet(summaries_fts, 0, '[', ']', '…', 12) AS snip, rank AS score, " + summaryActive +
@@ -398,12 +397,12 @@ func scanSummary(sc rowScanner, extra ...any) (core.Summary, error) {
 		kind      string
 		createdAt string
 	)
-	columns := []any{
+	columns := append([]any{
 		&sum.ID, &sum.ConversationID, &kind, &sum.Depth, &sum.Content, &sum.TokenCount,
 		&sum.SourceCount, &sum.DescendantMessageCount, &sum.EarliestSeq, &sum.LatestSeq, &createdAt,
 		&sum.Summarizer, &sum.Model, &sum.Quality,
-	}
-	if err := sc.Scan(append(columns, extra...)...); err != nil {
+	}, extra...)
+	if err := sc.Scan(columns...); err != nil {
 		return core.Summary{}, err
 	}
 	sum.Kind = core.SummaryKind(kind)

@@ -6,15 +6,9 @@ import (
 	"time"
 )
 
-// Sentinel errors returned by Store implementations. Callers match with
-// errors.Is, never on error strings.
-var (
-	// ErrNotFound is returned when a requested entity does not exist.
-	ErrNotFound = errors.New("core: not found")
-	// ErrConflict is returned on a constraint violation that is not an expected
-	// idempotent duplicate.
-	ErrConflict = errors.New("core: conflict")
-)
+// ErrNotFound is returned by Store implementations when a requested entity does
+// not exist. Callers match it with errors.Is, never on the text.
+var ErrNotFound = errors.New("core: not found")
 
 // SearchMode selects how SearchMessages interprets the query text.
 type SearchMode string
@@ -151,23 +145,10 @@ type Store interface {
 	EnsureConversation(ctx context.Context, in ConversationInput) (Conversation, error)
 	// ConversationBySession loads a conversation by (Agent, SessionID).
 	ConversationBySession(ctx context.Context, agent Agent, sessionID string) (Conversation, error)
-	// ListConversations returns conversations ordered by creation time. An empty
-	// agent includes every supported host.
-	ListConversations(ctx context.Context, agent Agent) ([]Conversation, error)
-	// AppendMessage appends a message, returning it and whether it was newly
-	// created (false means an identical message already existed — idempotent).
-	AppendMessage(ctx context.Context, in MessageInput) (msg Message, created bool, err error)
 	// AppendBatch appends messages in one transaction and returns one outcome per
 	// input, in order. A message whose event time precedes stored messages is
 	// placed before them, but never before a summarized message.
 	AppendBatch(ctx context.Context, in BatchInput) ([]AppendOutcome, error)
-	// GetMessage loads a message by ID.
-	GetMessage(ctx context.Context, id string) (Message, error)
-	// ListMessages returns messages in a conversation with seq greater than
-	// afterSeq, ordered by seq ascending, up to limit (limit <= 0 means all).
-	ListMessages(ctx context.Context, conversationID string, afterSeq int64, limit int) ([]Message, error)
-	// SearchMessages returns ranked hits for the query.
-	SearchMessages(ctx context.Context, q SearchQuery) ([]SearchHit, error)
 	// Stats reports aggregate counts.
 	Stats(ctx context.Context) (Stats, error)
 }

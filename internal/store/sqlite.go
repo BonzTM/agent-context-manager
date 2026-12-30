@@ -46,8 +46,7 @@ const busyRetryDelay = 10 * time.Millisecond
 // DB is an open handle to an acm SQLite database. It wraps the *sql.DB pool and
 // is safe for concurrent use by the standard library's connection pool.
 type DB struct {
-	sql  *sql.DB
-	path string
+	sql *sql.DB
 }
 
 // Open opens (creating the parent directory and file as needed) the SQLite
@@ -89,7 +88,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 			return nil, err
 		}
 	}
-	return &DB{sql: sqldb, path: path}, nil
+	return &DB{sql: sqldb}, nil
 }
 
 // prepareDatabaseFile creates the state directory and an owner-only database file.
@@ -180,9 +179,6 @@ func fileURI(path string, windows bool) string {
 
 // SQL returns the underlying pool for query execution by sibling files.
 func (d *DB) SQL() *sql.DB { return d.sql }
-
-// Path returns the database path Open was called with.
-func (d *DB) Path() string { return d.path }
 
 // Close releases the pool.
 func (d *DB) Close() error {

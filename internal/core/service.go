@@ -28,7 +28,7 @@ type TokenCounter interface {
 }
 
 // Service is acm's application core: it turns ingestion requests into stored,
-// token-counted, deduplicated messages and answers retrieval queries. It holds
+// token-counted, deduplicated messages. It holds
 // no global state and is safe for sequential use per process invocation.
 type Service struct {
 	store   Store
@@ -253,24 +253,6 @@ func (s *Service) messageInputs(conversationID string, messages []IngestMessage)
 		})
 	}
 	return inputs, nil
-}
-
-// Search returns ranked message hits for the query.
-func (s *Service) Search(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
-	hits, err := s.store.SearchMessages(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("search: %w", err)
-	}
-	return hits, nil
-}
-
-// DescribeMessage loads a single message by ID for drill-down.
-func (s *Service) DescribeMessage(ctx context.Context, id string) (Message, error) {
-	msg, err := s.store.GetMessage(ctx, id)
-	if err != nil {
-		return Message{}, fmt.Errorf("describe: %w", err)
-	}
-	return msg, nil
 }
 
 // Stats reports aggregate store counts.
