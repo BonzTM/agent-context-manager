@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -14,45 +17,56 @@ import (
 
 func newRehomeCmd(a *app) *cobra.Command {
 	var apply, keepSource bool
+	var mapRules []string
 	cmd := &cobra.Command{
 		Use:     "rehome",
 		GroupID: groupDiagnostics,
 		Short:   "Preview or move conversations into the database of their own project",
 		Long: "Repairs databases that mix projects or were stranded in linked git worktrees.\n" +
 			"Each conversation belongs to the project in which most of its messages were\n" +
-			"recorded, according to the directory in the stored host events. Conversations\n" +
-			"without a usable directory stay where they are, except in a linked worktree's\n" +
-			"database, which belongs to this project.\n\n" +
-			"The default is a dry run that prints only counts, sizes and paths. --apply\n" +
+			"recorded, according to the directory in the stored host events. A directory\n" +
+			"that is gone, such as a deleted worktree, is matched by the repository around\n" +
+			"it, by a known worktree layout, or by the remote in the Codex rollout, but\n" +
+			"only when the evidence names one repository. --map settles the rest. Other\n" +
+			"conversations stay where they are, except in a linked worktree's database,\n" +
+			"which belongs to this project.\n\n" +
+			"The default is a dry run that prints only counts, sizes, paths and reasons, and\n" +
+			"lists the directories that stay unresolved. --apply\n" +
 			"copies complete conversations, verifies the copies, and then removes them from\n" +
 			"the source. It can be interrupted and repeated. A conversation that exists in\n" +
 			"both databases is merged in capture order. When one message has different\n" +
 			"content in the two databases, the conversation stays and the command fails.\n\n" +
 			"To repair another database, for example in a subdirectory, name it with --db.",
-		Example: "  acm rehome\n  acm rehome --apply\n  acm --db ~/git/.acm/acm.db rehome --apply --keep-source",
-		Args:    cobra.NoArgs,
+		Example: "  acm rehome\n  acm rehome --apply\n  acm --db ~/git/.acm/acm.db rehome --apply --keep-source\n" +
+			"  acm rehome --map /old/app-worktrees=/src/app",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runRehome(cmd, a.cfg, apply, keepSource)
+			mappings, err := parseProjectMappings(mapRules)
+			if err != nil {
+				return err
+			}
+			plan, err := planRehome(cmd.Context(), a.cfg, mappings)
+			if err != nil {
+				return err
+			}
+			return runRehome(cmd, plan, apply, keepSource)
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "move the conversations (default is a dry run)")
 	cmd.Flags().BoolVar(&keepSource, "keep-source", false, "with --apply, copy without removing anything from the source")
+	cmd.Flags().StringArrayVar(&mapRules, "map", nil, "assign recorded directories under a path to a project: <old-path-prefix>=<project-root> (repeatable)")
 	return cmd
 }
 
-func runRehome(cmd *cobra.Command, cfg config.Config, apply, keepSource bool) error {
+func runRehome(cmd *cobra.Command, plan rehomePlan, apply, keepSource bool) error {
 	ctx, out := cmd.Context(), cmd.OutOrStdout()
-	moves, err := planRehome(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	planned := printRehomePlan(out, moves)
+	planned := printRehomePlan(out, plan)
 	if !apply {
-		_, err = fmt.Fprintf(out, "mode=dry-run movable=%d\n", planned)
+		_, err := fmt.Fprintf(out, "mode=dry-run movable=%d\n", planned)
 		return err
 	}
 	left := 0
-	for _, move := range moves {
+	for _, move := range plan.moves {
 		if move.root == "" {
 			continue
 		}
@@ -67,21 +81,36 @@ func runRehome(cmd *cobra.Command, cfg config.Config, apply, keepSource bool) er
 	if left > 0 {
 		return fmt.Errorf("rehome: %d conversation(s) stay in the source; repeat the command for changed ones, conflicts need a manual decision", left)
 	}
-	_, err = fmt.Fprintln(out, "mode=apply complete")
+	_, err := fmt.Fprintln(out, "mode=apply complete")
 	return err
 }
 
-func printRehomePlan(out io.Writer, moves []rehomeMove) int {
+func printRehomePlan(out io.Writer, plan rehomePlan) int {
 	planned := 0
-	for _, move := range moves {
+	for _, move := range plan.moves {
 		if move.root == "" {
-			fmt.Fprintf(out, "stay from=%q conversations=%d messages=%d bytes=%d\n", move.origin, len(move.ids), move.messages, move.bytes)
+			fmt.Fprintf(out, "stay from=%q conversations=%d messages=%d bytes=%d why=%s\n", move.origin, len(move.ids), move.messages, move.bytes, formatReasons(move.why))
 			continue
 		}
 		planned += len(move.ids)
-		fmt.Fprintf(out, "move from=%q to=%q conversations=%d messages=%d bytes=%d\n", move.origin, move.root, len(move.ids), move.messages, move.bytes)
+		fmt.Fprintf(out, "move from=%q to=%q conversations=%d messages=%d bytes=%d why=%s\n", move.origin, move.root, len(move.ids), move.messages, move.bytes, formatReasons(move.why))
+	}
+	for _, dir := range plan.unresolved {
+		fmt.Fprintf(out, "unresolved from=%q dir=%q conversations=%d\n", dir.origin, dir.dir, dir.conversations)
+	}
+	for _, mapping := range plan.unusedMaps {
+		fmt.Fprintf(out, "unused map=%q\n", mapping.prefix)
 	}
 	return planned
+}
+
+// formatReasons renders reason:count pairs in a stable order.
+func formatReasons(reasons map[string]int) string {
+	parts := make([]string, 0, len(reasons))
+	for _, reason := range slices.Sorted(maps.Keys(reasons)) {
+		parts = append(parts, fmt.Sprintf("%s:%d", reason, reasons[reason]))
+	}
+	return strings.Join(parts, ",")
 }
 
 func applyRehomeMove(ctx context.Context, move rehomeMove, keepSource bool) (store.RehomeResult, error) {
@@ -151,10 +180,14 @@ func (a *app) pooledWarnings(ctx context.Context, db *store.DB) []string {
 	if err != nil {
 		return []string{"cannot look for mixed projects: " + err.Error()}
 	}
-	resolver := newProjectResolver()
+	recorded := make([]store.WorkDirCount, 0, len(dirs))
+	for _, dir := range dirs {
+		recorded = append(recorded, store.WorkDirCount{Dir: dir})
+	}
+	resolver := newProjectResolver(a.cfg.ProjectRoot, recorded, nil)
 	projects, conversations := make(map[string]bool), 0
 	for _, dir := range dirs {
-		root := resolver.root(dir)
+		root := resolver.resolve(dir).root
 		if root == "" || sameFile(filepath.Join(root, config.DirName, config.DBFileName), a.cfg.DBPath) {
 			continue
 		}

@@ -286,7 +286,9 @@ func TestRehomeReportsConflictsAsFailure(t *testing.T) {
 }
 
 func TestAssignProject(t *testing.T) {
-	resolve := func(dir string) string { return map[string]string{"/a": "A", "/a/sub": "A", "/b": "B"}[dir] }
+	resolve := func(dir string) projectMatch {
+		return map[string]projectMatch{"/a": {"A", "recorded"}, "/a/sub": {"A", "below-repository"}, "/b": {"B", "recorded"}}[dir]
+	}
 	for name, test := range map[string]struct {
 		dirs []store.WorkDirCount
 		want string
@@ -296,8 +298,8 @@ func TestAssignProject(t *testing.T) {
 		"tie goes to first":   {[]store.WorkDirCount{{Dir: "/b", Messages: 1}, {Dir: "/a", Messages: 1}}, "B"},
 		"mostly deleted":      {[]store.WorkDirCount{{Dir: "/a", Messages: 1}, {Dir: "/gone", Messages: 5}}, ""},
 	} {
-		if got := assignProject(test.dirs, resolve); got != test.want {
-			t.Errorf("%s: got %q, want %q", name, got, test.want)
+		if got := assignProject(test.dirs, resolve); got.root != test.want || (name == "majority by project" && got.why != "below-repository+recorded") {
+			t.Errorf("%s: got %+v, want %q", name, got, test.want)
 		}
 	}
 }

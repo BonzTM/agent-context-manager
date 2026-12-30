@@ -244,8 +244,8 @@ func TestCoreWorktreeParsing(t *testing.T) {
 		"[other]\n\tworktree = x\n":                           "",
 		"":                                                    "",
 	} {
-		if got := coreWorktree(content); got != want {
-			t.Fatalf("coreWorktree(%q) = %q, want %q", content, got, want)
+		if got := gitConfigValue(content, "core", "worktree"); got != want {
+			t.Fatalf("core.worktree of %q = %q, want %q", content, got, want)
 		}
 	}
 }
