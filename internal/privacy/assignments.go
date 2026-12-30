@@ -98,8 +98,9 @@ func (r *redactor) flowList(output *splicer, found assignment) bool {
 	if found.form.quoted || found.start >= len(value) || value[found.start] != '[' || pluralWords[lastWord(found.key)] == "" {
 		return false
 	}
-	length := strings.IndexAny(value[found.start:], "]\"'\\(){}\n")
-	if length < 0 || value[found.start+length] != ']' {
+	// A nested list ends the search too, so that lists without an end stay linear.
+	length := 1 + strings.IndexAny(value[found.start+1:], "[]\"'\\(){}\n")
+	if length < 1 || value[found.start+length] != ']' {
 		return false
 	}
 	for start := found.start + 1; start < found.start+length; {
@@ -296,7 +297,7 @@ func (found *assignment) locateValue(value string, after int) {
 		found.form.quoted = true
 		if fence := strings.Repeat(value[found.start:found.start+run+1], 3); strings.HasPrefix(value[found.start:], fence) {
 			found.start += len(fence)
-			found.end = lineEnd(value, found.start, fence)
+			found.end = fenceEnd(value, found.start, fence)
 			return
 		}
 		found.start += run + 1
@@ -315,6 +316,33 @@ func (found *assignment) locateValue(value string, after int) {
 	default:
 		found.end = trimWord(value, found.start, wordEnd(value, found.start))
 	}
+}
+
+// fenceEnd returns the offset of the closing fence. Without one, the value ends with
+// the first line that has text, so that the rest of the message stays readable.
+func fenceEnd(value string, start int, fence string) int {
+	if length := strings.Index(value[start:], fence); length >= 0 {
+		return start + length
+	}
+	hasText := false
+	for index := start; index < len(value); index++ {
+		switch c := value[index]; {
+		case c == '\n' || (c == '\\' && isEscapedBreak(value[index:])):
+			if hasText {
+				return index
+			}
+			index += len(value[index:]) - len(strings.TrimLeft(value[index:], "\\")) // the n or r of an escaped break
+		case c != ' ' && c != '\t' && c != '\r':
+			hasText = true
+		}
+	}
+	return len(value)
+}
+
+// isEscapedBreak reports whether value starts with a line break escaped at any depth.
+func isEscapedBreak(value string) bool {
+	rest := strings.TrimLeft(value, "\\")
+	return rest != "" && (rest[0] == 'n' || rest[0] == 'r')
 }
 
 // openingQuote reports the quote at index and the backslashes in front of it.

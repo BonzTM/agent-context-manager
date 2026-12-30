@@ -10,6 +10,9 @@ var valueOptions = map[string]bool{
 	"--body": true, "-b": true, "--value": true, "--secret-value": true, "--secret-string": true, "--data": true,
 }
 
+// deploymentTargets can stand between a name and its value: vercel env add NAME production.
+var deploymentTargets = map[string]bool{"production": true, "preview": true, "development": true}
+
 // setterValues redacts the value in setx NAME value and gh secret set NAME --body
 // value. It reads the words of the command, because options can stand anywhere.
 func (r *redactor) setterValues(value string) string {
@@ -71,7 +74,7 @@ func setterValue(value string, index int, secret bool) (found assignment, end in
 				named.key, named.kind = name, classifyKey(name)
 				haveName, nameSeen = true, true
 			}
-		case !havePositional:
+		case !havePositional || deploymentTargets[value[positional.start:positional.end]]:
 			word.key, word.kind, word.form.env = named.key, named.kind, true
 			positional, havePositional = word, true
 		}
