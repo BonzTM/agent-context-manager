@@ -73,6 +73,13 @@ known format or a telling name, for example a password in a prose sentence. Use
 
 Policy files are bounded to 1 MiB and 128 rules per category. Redaction work
 grows linearly with message size.
+A long list, map or line is redacted to its end.
+
+If a detector fails on a message, `acm` stores the message without its text: a
+fixed placeholder replaces the content, the payload and the tool name. The role,
+the order and the IDs stay. The original text is not stored and not logged. The
+hook records a failure, and `acm doctor` and `acm scrub` count such messages. A
+later version does not restore the text.
 
 ## Data flow guarantee
 
@@ -129,6 +136,13 @@ output states how long the final lock lasted.
 Messages that another process stores during the run are checked too, before and
 after `VACUUM`. If messages arrive too fast for that, the command fails and does
 not report success.
+
+If a detector fails on a stored text, a scrub leaves that text unchanged, finishes
+the rest, and exits with an error. The text can then still hold secrets.
+
+If the directory of the database has moved, a scrub looks for the offloaded files
+at the new place. It warns about each recorded file that it cannot find, because
+the old place can still hold the text.
 
 ACM rewrites a file only if it is its own offloaded file: a regular file named
 `files/<conversation-id>/<message-id>.txt`, next to the database or in a `.acm/`

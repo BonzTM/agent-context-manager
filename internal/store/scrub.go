@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
 // ErrScrubConflict means a row changed or disappeared between the read and the
@@ -318,29 +320,37 @@ func (s *SQLite) truncateWAL(ctx context.Context) error {
 	return nil
 }
 
-// OffloadPaths returns up to limit offloaded file paths after a large-file id,
-// with the id to continue from.
-func (s *SQLite) OffloadPaths(ctx context.Context, afterID string, limit int) (paths []string, lastID string, err error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, storage_uri FROM large_files WHERE id > ? ORDER BY id LIMIT ?", afterID, limit)
+// RecordedOffloads returns up to limit recorded offload files after a large-file
+// id, with the id to continue from.
+func (s *SQLite) RecordedOffloads(ctx context.Context, afterID string, limit int) (offloads []core.Offload, lastID string, err error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT id, conversation_id, message_id, storage_uri FROM large_files WHERE id > ? ORDER BY id LIMIT ?", afterID, limit)
 	if err != nil {
-		return nil, "", fmt.Errorf("store: list offload paths: %w", err)
+		return nil, "", fmt.Errorf("store: list offload files: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var path string
-		if err := rows.Scan(&lastID, &path); err != nil {
-			return nil, "", fmt.Errorf("store: scan offload path: %w", err)
+		var offload core.Offload
+		if err := rows.Scan(&lastID, &offload.ConversationID, &offload.MessageID, &offload.Path); err != nil {
+			return nil, "", fmt.Errorf("store: scan offload file: %w", err)
 		}
-		paths = append(paths, path)
+		offloads = append(offloads, offload)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, "", fmt.Errorf("store: iterate offload paths: %w", err)
+		return nil, "", fmt.Errorf("store: iterate offload files: %w", err)
 	}
-	return paths, lastID, nil
+	return offloads, lastID, nil
 }
 
-// SetOffloadSize records the size of a rewritten offloaded file.
-func (s *SQLite) SetOffloadSize(ctx context.Context, path string, size int64) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE large_files SET byte_size = ? WHERE storage_uri = ?", size, path)
+// SetOffloadSize records the size of the rewritten offload file of a message.
+func (s *SQLite) SetOffloadSize(ctx context.Context, conversationID, messageID string, size int64) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE large_files SET byte_size = ? WHERE conversation_id = ? AND message_id = ?", size, conversationID, messageID)
 	return wrapLifecycleError(err, "set offload size")
+}
+
+// CountMessagesWithContent counts the messages whose whole text is content.
+func (s *SQLite) CountMessagesWithContent(ctx context.Context, content string) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE content = ?", content).Scan(&count)
+	return count, wrapLifecycleError(err, "count messages")
 }

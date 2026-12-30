@@ -52,6 +52,14 @@ func (a *app) recordHookFailure(agent core.Agent, event string, err error) {
 	}
 }
 
+// recordFailedRedaction notes messages that were stored without their text, so that
+// acm doctor reports them.
+func (a *app) recordFailedRedaction(agent core.Agent, event string, count int) {
+	if count > 0 {
+		a.recordHookFailure(agent, event, hookFailure{stage: "redaction", err: fmt.Errorf("%d message(s) were stored without their text", count)})
+	}
+}
+
 func appendHookFailure(path string, record hookFailureRecord) error {
 	line, err := json.Marshal(record)
 	if err != nil {

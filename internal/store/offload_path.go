@@ -64,7 +64,7 @@ func offloadPath(filesDir, conversationID, messageID string) string {
 func RemoveOffloads(filesDir string, offloads []core.Offload) (OffloadCleanup, error) {
 	var cleanup OffloadCleanup
 	for _, offload := range offloads {
-		path := currentOffloadPath(filesDir, offload)
+		path := CurrentOffloadPath(filesDir, offload)
 		if !IsOffloadFile(filesDir, offload.ConversationID, offload.MessageID, path) {
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				cleanup.Kept++
@@ -82,10 +82,10 @@ func RemoveOffloads(filesDir string, offloads []core.Offload) (OffloadCleanup, e
 	return cleanup, nil
 }
 
-// currentOffloadPath finds the file of a database whose directory was moved or is
+// CurrentOffloadPath finds the file of a database whose directory was moved or is
 // now reached through another path. acm records absolute paths, so the recorded
 // one then ends in files/<conversation-id>/<message-id>.txt below the old place.
-func currentOffloadPath(filesDir string, offload core.Offload) string {
+func CurrentOffloadPath(filesDir string, offload core.Offload) string {
 	recorded := filepath.Clean(offload.Path)
 	oldFiles := filepath.Dir(filepath.Dir(recorded))
 	if filepath.Base(oldFiles) == offloadDir && namesOffload(oldFiles, offload.ConversationID, offload.MessageID, recorded) {

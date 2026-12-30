@@ -52,6 +52,7 @@ func (a *app) ingestHook(ctx context.Context, sq *store.SQLite, capture agents.H
 		return "", caughtUp, nil
 	}
 	result, err := service.Ingest(ctx, request)
+	a.recordFailedRedaction(capture.Agent, "capture", result.Failed)
 	return result.ConversationID, caughtUp, err
 }
 
@@ -69,12 +70,14 @@ func (a *app) catchUpTranscript(ctx context.Context, sq *store.SQLite, service *
 		if rErr != nil || !batch.More {
 			return batch, rErr
 		}
-		if _, iErr := service.Ingest(ctx, core.IngestRequest{
+		result, iErr := service.Ingest(ctx, core.IngestRequest{
 			Agent: capture.Agent, SessionID: capture.SessionID,
 			Messages: batch.Messages, OriginHints: batch.Hints, Cursor: &batch.Cursor,
-		}); iErr != nil {
+		})
+		if iErr != nil {
 			return agents.TranscriptBatch{}, iErr
 		}
+		a.recordFailedRedaction(capture.Agent, "transcript", result.Failed)
 		cursor = batch.Cursor
 		if a.clock.Now().Sub(start) >= maxCatchUpTime {
 			return batch, nil

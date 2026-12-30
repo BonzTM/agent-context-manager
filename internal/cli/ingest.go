@@ -183,6 +183,7 @@ func runIngest(cmd *cobra.Command, a *app, asJSON bool) error {
 		return err
 	}
 
+	a.recordFailedRedaction(req.Agent, "ingest", res.Failed)
 	out := cmd.OutOrStdout()
 	if asJSON {
 		return json.NewEncoder(out).Encode(res)
