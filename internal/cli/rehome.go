@@ -34,7 +34,7 @@ func newRehomeCmd(a *app) *cobra.Command {
 			"lists the directories that stay unresolved. --apply\n" +
 			"copies complete conversations, verifies the copies, and then removes them from\n" +
 			"the source. It can be interrupted and repeated. A conversation that exists in\n" +
-			"both databases is merged in capture order. When one message has different\n" +
+			"both databases is merged in the order of their event times. When one message has different\n" +
 			"content in the two databases, the conversation stays and the command fails.\n\n" +
 			"To repair another database, for example in a subdirectory, name it with --db.",
 		Example: "  acm rehome\n  acm rehome --apply\n  acm --db ~/git/.acm/acm.db rehome --apply --keep-source\n" +
