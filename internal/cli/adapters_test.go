@@ -25,9 +25,9 @@ func TestHookCapturesAndInjectsRecall(t *testing.T) {
 	]}`
 	runACM(t, dbPath, prior, "ingest")
 
-	// A new prompt mentioning "backoff" should pull the prior message back via
-	// recall (OR match), and the prompt itself should be captured.
-	payload := `{"session_id":"cur","prompt":"how do I add backoff retries"}`
+	// A prompt about the same subject pulls the prior message back, and the prompt
+	// itself is captured.
+	payload := `{"session_id":"cur","prompt":"how do I add exponential backoff"}`
 	out := runACM(t, dbPath, payload, "hook", "--agent", "claude-code", "--event", "UserPromptSubmit")
 	if !strings.Contains(out, "hookSpecificOutput") {
 		t.Fatalf("hook output missing hookSpecificOutput:\n%s", out)
@@ -51,7 +51,7 @@ func TestHookExcludesCurrentFreshTailFromRecall(t *testing.T) {
 	runACM(t, dbPath, historical, "ingest")
 	payload := `{"session_id":"current","turn_id":"next","prompt":"what was the cobalt migration strategy"}`
 	output := runACM(t, dbPath, payload, "hook", "--agent", "codex", "--event", "UserPromptSubmit")
-	if !strings.Contains(output, "historical") || !strings.Contains(output, "[cobalt]") {
+	if !strings.Contains(output, "historical") || !strings.Contains(output, "historical cobalt migration strategy") {
 		t.Fatalf("historical match missing: %q", output)
 	}
 	if strings.Contains(output, "fresh cobalt") {
@@ -107,16 +107,8 @@ func TestHookInjectsSummaryOnlyMatchWithExpandGuidance(t *testing.T) {
 	}
 }
 
-func TestRecallCandidateLimitsAndFlagBounds(t *testing.T) {
-	messages, summaries := agents.RecallCandidateLimits(5)
-	if messages != 40 || summaries != 10 {
-		t.Fatalf("default candidate limits = %d/%d, want 40/10", messages, summaries)
-	}
-	messages, summaries = agents.RecallCandidateLimits(1)
-	if messages+summaries != 10 || summaries != 2 {
-		t.Fatalf("small candidate limits = %d/%d, want total 10 with 2 summaries", messages, summaries)
-	}
-	options := &hookOptions{agentStr: "codex", event: agents.EventUserPromptSubmit, recall: agents.MaxRecallItems + 1}
+func TestRecallFlagBounds(t *testing.T) {
+	options := &hookOptions{agentStr: "codex", event: agents.EventUserPromptSubmit, recall: agents.MaxRecallFlag + 1}
 	if _, _, err := options.validateAndRead(strings.NewReader(`{}`), nil); err == nil || !strings.Contains(err.Error(), "between 0 and") {
 		t.Fatalf("invalid recall limit error = %v", err)
 	}

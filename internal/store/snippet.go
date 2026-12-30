@@ -3,8 +3,9 @@ package store
 import (
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
 const (
@@ -26,7 +27,7 @@ type token struct {
 func searchTerms(text string) map[string]bool {
 	terms := make(map[string]bool)
 	for _, field := range searchFields(text) {
-		terms[foldTerm(field)] = true
+		terms[core.FoldWord(field)] = true
 	}
 	return terms
 }
@@ -169,73 +170,16 @@ func (m matchScan) centered(first, last int) int {
 // tokens yields the words of text in order.
 func tokens(text string, terms map[string]bool) func(yield func(token) bool) {
 	return func(yield func(token) bool) {
-		start := -1
-		emit := func(end int) bool {
-			word := token{start: start, end: end}
-			start = -1
-			if folded := foldTerm(text[word.start:end]); terms[folded] {
-				word.matched = folded
+		for found := range core.Words(text) {
+			word := token{start: found.Start, end: found.End}
+			if terms[found.Folded] {
+				word.matched = found.Folded
 			}
-			return yield(word)
-		}
-		for index, r := range text {
-			switch {
-			case isTokenRune(r) || (start >= 0 && isCombining(r)):
-				if start < 0 {
-					start = index
-				}
-			case start >= 0:
-				if !emit(index) {
-					return
-				}
+			if !yield(word) {
+				return
 			}
 		}
-		if start >= 0 {
-			emit(len(text))
-		}
 	}
-}
-
-// isTokenRune follows the default categories of unicode61: L*, N* and Co.
-func isTokenRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r)
-}
-
-func isCombining(r rune) bool { return r >= 0x0300 && r <= 0x036F }
-
-// foldTerm folds case and the diacritics of Latin letters, as unicode61 does. A
-// letter outside the table only costs a highlight, never a hit.
-func foldTerm(word string) string {
-	return strings.Map(func(r rune) rune {
-		if r < utf8.RuneSelf {
-			return unicode.ToLower(r)
-		}
-		if isCombining(r) {
-			return -1
-		}
-		r = unicode.ToLower(r)
-		if base, ok := latinBase[r]; ok {
-			return base
-		}
-		return r
-	}, word)
-}
-
-// latinBase maps the accented letters of Latin-1 and Latin Extended-A.
-var latinBase = foldTable(map[rune]string{
-	'a': "àáâãäåāăą", 'c': "çćĉċč", 'd': "ď", 'e': "èéêëēĕėęě", 'g': "ĝğġģ", 'h': "ĥ",
-	'i': "ìíîïĩīĭį", 'j': "ĵ", 'k': "ķ", 'l': "ĺļľ", 'n': "ñńņň", 'o': "òóôõöōŏő",
-	'r': "ŕŗř", 's': "śŝşš", 't': "ţť", 'u': "ùúûüũūŭůűų", 'w': "ŵ", 'y': "ýÿŷ", 'z': "źżž",
-})
-
-func foldTable(groups map[rune]string) map[rune]rune {
-	table := make(map[rune]rune)
-	for base, accented := range groups {
-		for _, r := range accented {
-			table[r] = base
-		}
-	}
-	return table
 }
 
 // substringSnippet shows the text around the first match of a literal search.
