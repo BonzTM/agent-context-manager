@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -29,7 +28,7 @@ func newCarryOverCmd(a *app) *cobra.Command {
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if depth < -1 || limit <= 0 || limit > maxCarryOverSummaries {
-				return errors.New("carry-over: --depth must be -1 or greater and --max-summaries must be 1..64")
+				return usagef("carry-over: --depth must be -1 or greater and --max-summaries must be 1..64")
 			}
 			return runCarryOver(cmd, a, args[0], args[1], agentName, depth, limit)
 		},
@@ -90,7 +89,7 @@ func carryOverAgent(source core.Agent, requested string) (core.Agent, error) {
 	}
 	agent := core.Agent(requested)
 	if !agent.Valid() {
-		return "", fmt.Errorf("carry-over: invalid target agent %q", requested)
+		return "", usagef("carry-over: invalid target agent %q", requested)
 	}
 	return agent, nil
 }

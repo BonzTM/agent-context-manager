@@ -50,6 +50,28 @@ func (r Role) Valid() bool {
 	}
 }
 
+// Origin says who produced a user-role message. Hosts deliver scheduled tasks,
+// background-agent reports, and cross-session messages through the same channel
+// as typed prompts, so the role alone does not identify a human.
+type Origin string
+
+// Message origins. OriginUnknown is also the value for non-user roles.
+const (
+	OriginHuman      Origin = "human"
+	OriginAutomation Origin = "automation"
+	OriginUnknown    Origin = "unknown"
+)
+
+// Valid reports whether o is a recognized origin.
+func (o Origin) Valid() bool {
+	switch o {
+	case OriginHuman, OriginAutomation, OriginUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Conversation is one agent session. It is keyed in the store by (Agent,
 // SessionID); the ID is derived deterministically from that pair so repeated
 // ingestion of the same session is idempotent.
@@ -77,7 +99,20 @@ type Message struct {
 	ExternalID     string
 	IdentityHash   string
 	Raw            string
-	CreatedAt      time.Time
+	CreatedAt      time.Time // when acm captured the message
+	Origin         Origin
+	AgentID        string    // host subagent id; empty for the main agent
+	TurnID         string    // host turn id; empty when the host gives none
+	EventAt        time.Time // host event time; zero when the host gives none
+}
+
+// OccurredAt is the best known time of the message: the host event time, or the
+// capture time when the host gave none.
+func (m Message) OccurredAt() time.Time {
+	if m.EventAt.IsZero() {
+		return m.CreatedAt
+	}
+	return m.EventAt
 }
 
 // Stats summarizes what the store currently holds.
@@ -103,13 +138,22 @@ type ConversationRoleCounts struct {
 type PruneCandidate struct {
 	Conversation      Conversation
 	Pinned            bool
+	MessageCount      int
 	SummaryCount      int
 	UnexpandedSummary int
+	LastExpanded      time.Time // zero when no summary was ever expanded
 }
 
 // DeleteConversationsResult lists external files whose owning database rows
 // were deleted and must be removed after the transaction commits.
 type DeleteConversationsResult struct {
-	Deleted      int
-	OffloadPaths []string
+	Deleted  int
+	Offloads []Offload
+}
+
+// Offload is the recorded location of a message's offloaded content.
+type Offload struct {
+	ConversationID string
+	MessageID      string
+	Path           string
 }

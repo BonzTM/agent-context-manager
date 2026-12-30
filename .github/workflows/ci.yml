@@ -1,44 +1,91 @@
-# CI gate. The single source of truth is the committed Makefile: this workflow
-# is a thin caller that runs the SAME `make verify` you run locally.
-# (acm's shape is a CLI whose only store is SQLite opened on temp files, so the
-# offline verify job already proves the real database path — there is no
-# separate integration job.)
-
+# CI gate. `make verify` is the same command that you run locally.
+# Contract: https://github.com/BonzTM/coding-handbook/blob/main/golang/operations/ci-and-release.md
+# acm has no service to integrate with. Its tests use real SQLite files, so
+# `make verify` also covers the database.
 name: ci
 
 on:
   push:
-    branches: [main] # default branch only; PR builds cover the rest
+    branches: [main]
   pull_request:
 
-# Least privilege. Read source; grant nothing else.
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod # single source of truth for the Go version
-          cache: true # build + module cache, keyed off go.sum
-      - run: make verify # the entire gate: tidy/fmt-check/lint/vet/test/race/vuln/build
-
-  # Cheap compile check for every released platform, so a cross-platform break
-  # is caught at PR time instead of at release time. No artifacts, no tests —
-  # verify above covers behavior on linux.
-  cross-compile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-      - run: |
-          for target in linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-            echo "building ${target}"
-            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -o /dev/null ./cmd/acm
-          done
+          cache-dependency-path: "**/go.sum"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0 # replays the OpenCode plugin
+      - run: make verify
+
+  # Vets and compiles acm for every other release platform, so that a break
+  # shows in the pull request and not in the release.
+  cross-compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make cross-build
+
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0 # replays the OpenCode plugin
+      - run: go test ./...
+
+  # The tests of agentmap, cli, install, llmmap, store and summarize use POSIX
+  # shell stubs, POSIX file modes or HOME. They cannot pass on Windows yet. Add
+  # a package here when its tests are portable.
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: >-
+          go test
+          ./internal/agents
+          ./internal/buildinfo
+          ./internal/config
+          ./internal/core
+          ./internal/engine
+          ./internal/explore
+          ./internal/opencode
+          ./internal/privacy
+          ./internal/tokens

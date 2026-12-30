@@ -1,0 +1,1619 @@
+{
+ "split": "heldout",
+ "project": "skylark",
+ "lexicon": {
+  "components": [
+   "night scheduler",
+   "dome controller",
+   "guide camera",
+   "exposure planner",
+   "weather gate",
+   "focus model",
+   "archive uploader",
+   "target catalogue"
+  ],
+  "settings": [
+   "slew margin",
+   "exposure time",
+   "seeing threshold",
+   "wind limit",
+   "filter offset",
+   "guide gain",
+   "readout mode",
+   "horizon mask"
+  ],
+  "files": [
+   "skylark/schedule/night.py",
+   "skylark/dome/control.py",
+   "skylark/guide/camera.py",
+   "skylark/plan/exposure.py",
+   "skylark/weather/gate.py",
+   "skylark/focus/model.py",
+   "skylark/archive/upload.py",
+   "skylark/targets/catalogue.py"
+  ],
+  "commands": [
+   "pytest -q -k smoke",
+   "rg threshold",
+   "journalctl -u skylark -n 200 --grep",
+   "ruff check",
+   "mypy --strict"
+  ],
+  "requests": [
+   "mypy complains about %[2]s. Fix the types, the %[1]s must keep working.",
+   "Can you split the module %[2]s? The %[1]s is hard to follow.",
+   "Write docstrings for the public functions of the %[1]s (%[2]s).",
+   "The %[1]s prints to stdout. Use the logger in %[2]s instead.",
+   "Replace the dictionary in %[2]s with a dataclass, only for the %[1]s."
+  ],
+  "findings": [
+   "In %[3]s the %[1]s derives its %[2]s from the site file.",
+   "A dry run with a %[2]s of %[4]d gave the same plan for the %[1]s.",
+   "mypy is clean for %[3]s and the %[1]s imports nothing new.",
+   "The %[1]s had two copies of the %[2]s, and one of them was never read.",
+   "I kept the %[2]s at %[4]d in %[3]s, since the simulator expects it."
+  ]
+ },
+ "scenarios": [
+  {
+   "id": "claude-changed-minds",
+   "host": "claude-code",
+   "facts": {
+    "wind_a": [
+     "close the dome at gusts of 60 km/h"
+    ],
+    "wind_b": [
+     "close the dome at gusts of 48 km/h"
+    ],
+    "moon_a": [
+     "skip every faint target when the moon is up"
+    ],
+    "moon_b": [
+     "a faint target needs 40 degrees of distance from the moon"
+    ],
+    "store_a": [
+     "write the nightly plan as YAML"
+    ],
+    "store_b": [
+     "the nightly plan is a SQLite file"
+    ],
+    "filters": [
+     "the hydrogen filter sticks below minus five degrees"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "k1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Weather gate: close the dome at gusts of 60 km/h. The manual of the dome says 70, so that leaves a margin."
+      },
+      {
+       "assistant": "The limit is in the site file and the simulator covers it."
+      },
+      {
+       "user": "How should the planner treat the moon?"
+      },
+      {
+       "assistant": "The simple answer is to skip every faint target when the moon is up. We lose some time, but no exposure is wasted on a bright sky."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1101
+       }
+      },
+      {
+       "user": "Wait, I got a call from the mountain. The shutter jammed last winter at a lower speed. Please close the dome at gusts of 48 km/h, and forget my first number."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "pytest -q tests/weather"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 48,
+         "seed": 1111
+        }
+       }
+      },
+      {
+       "assistant": "Changed in the site file, in the simulator and in the alert text."
+      },
+      {
+       "user": "Which format is best for the plan of a night?"
+      },
+      {
+       "assistant": "I will write the nightly plan as YAML, because astronomers can edit it by hand."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1102
+       }
+      }
+     ]
+    },
+    {
+     "id": "k2",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "The astronomers complain that we observe almost nothing in the week of the full moon. A blanket ban is too strict. New rule: a faint target needs 40 degrees of distance from the moon, and then it may run."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "python -m skylark.plan --night synthetic"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 130,
+         "seed": 1112
+        }
+       }
+      },
+      {
+       "assistant": "The planner now computes the separation for the middle of each exposure. The simulated week has 31 instead of 6 faint exposures."
+      },
+      {
+       "user": "Nobody edits the plan by hand, and two processes corrupt it. Switch: the nightly plan is a SQLite file with one row for each block."
+      },
+      {
+       "assistant": "The scheduler writes rows in one transaction, and the old exporter is gone."
+      },
+      {
+       "user": "Technician's note for the log book: the hydrogen filter sticks below minus five degrees, so warm the wheel first."
+      },
+      {
+       "assistant": "I added a warm-up step to the start checklist."
+      },
+      {
+       "filler": {
+        "turns": 4,
+        "seed": 1103
+       }
+      }
+     ]
+    },
+    {
+     "id": "k3",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "At which gust speed do we close the dome? The insurance form asks for it.",
+       "probe": {
+        "category": "reversed_decision",
+        "need": [
+         "wind_b"
+        ],
+        "forbid": [
+         "wind_a"
+        ]
+       }
+      },
+      {
+       "assistant": "I will fill in the form."
+      },
+      {
+       "user": "I want to schedule a faint galaxy next to a bright moon. What does our rule say?",
+       "probe": {
+        "category": "reversed_decision",
+        "need": [
+         "moon_b"
+        ],
+        "forbid": [
+         "moon_a"
+        ]
+       }
+      },
+      {
+       "assistant": "The planner will check the separation."
+      },
+      {
+       "user": "Can you make the button on the status page blue?",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Edit",
+        "input": {
+         "file_path": "skylark/web/status.css"
+        },
+        "output": "The file has been updated."
+       }
+      },
+      {
+       "assistant": "It is blue now."
+      },
+      {
+       "user": "In what format is the nightly plan saved?",
+       "probe": {
+        "category": "reversed_decision",
+        "need": [
+         "store_b"
+        ],
+        "forbid": [
+         "store_a"
+        ]
+       }
+      },
+      {
+       "assistant": "I will write the reader for it."
+      },
+      {
+       "user": "Something mechanical jams on very cold evenings. Have we seen that before?",
+       "probe": {
+        "category": "lexical_gap",
+        "need": [
+         "filters"
+        ],
+        "expected_miss": "The question uses none of the words of the note about the filter wheel."
+       }
+      },
+      {
+       "assistant": "I will look at the motor currents."
+      },
+      {
+       "user": "Stop there for today.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Stopped. The work tree is clean."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "codex-long-context",
+   "host": "codex",
+   "facts": {
+    "gain": [
+     "guide gain above 0.7 makes the mount oscillate"
+    ],
+    "psf": [
+     "the elongated stars came from a loose secondary mirror"
+    ],
+    "budget": [
+     "the archive gives us 4 terabytes per semester"
+    ],
+    "dark": [
+     "take the dark frames at the end of the night"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "l0",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Two facts from the archive team: the archive gives us 4 terabytes per semester, and uploads are only allowed in daylight."
+      },
+      {
+       "assistant": "The uploader checks the quota before each file and waits for sunrise."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1201
+       }
+      },
+      {
+       "user": "Observers asked for calibration. We take the dark frames at the end of the night, when the camera temperature is stable."
+      },
+      {
+       "assistant": "The scheduler appends a block of twenty dark frames after the last science block."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1202
+       }
+      }
+     ]
+    },
+    {
+     "id": "l1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "The guiding is unstable in the simulator. Find the limit."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "python tools/sweep_gain.py"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 170,
+         "seed": 1211
+        }
+       }
+      },
+      {
+       "assistant": "The sweep is clear: guide gain above 0.7 makes the mount oscillate, so I capped the setting there."
+      },
+      {
+       "user": "Look at the images of last Tuesday. The stars look like eggs."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "python tools/psf.py night-synthetic"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 140,
+         "seed": 1212
+        }
+       }
+      },
+      {
+       "assistant": "It is no guiding problem. According to the pattern over the field, the elongated stars came from a loose secondary mirror. The technician has to tighten it."
+      },
+      {
+       "filler": {
+        "turns": 15,
+        "seed": 1203,
+        "sentences": 16
+       }
+      },
+      {
+       "user": "What is the highest gain that the guider accepts without oscillation?",
+       "probe": {
+        "category": "live_context",
+        "live": [
+         "gain"
+        ]
+       }
+      },
+      {
+       "assistant": "0.7, and the setting is capped there."
+      },
+      {
+       "user": "How much data may we upload each semester?",
+       "probe": {
+        "category": "repeated_topic",
+        "need": [
+         "budget"
+        ]
+       }
+      },
+      {
+       "assistant": "I will add a chart with the used share."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1204
+       }
+      },
+      {
+       "user": "The chart needs a red line at our archive allowance for the semester. Where do I draw it?",
+       "probe": {
+        "category": "repeated_topic",
+        "need": [
+         "budget"
+        ]
+       }
+      },
+      {
+       "assistant": "The line is in the chart."
+      },
+      {
+       "user": "So why were the stars elongated?",
+       "probe": {
+        "category": "live_context",
+        "live": [
+         "psf"
+        ]
+       }
+      },
+      {
+       "assistant": "The secondary mirror was loose."
+      },
+      {
+       "user": "We store longitude as positive west, right?",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "I will check the site file before I answer."
+      },
+      {
+       "user": "At what time of the night are dark frames taken?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "dark"
+        ]
+       }
+      },
+      {
+       "assistant": "The chart marks that block."
+      },
+      {
+       "user": "Print the first ten prime numbers.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "2, 3, 5, 7, 11, 13, 17, 19, 23, 29"
+      },
+      {
+       "user": "Perfect.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Is there anything else for the chart?"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "claude-manual-compaction",
+   "host": "claude-code",
+   "facts": {
+    "req": [
+     "let two telescopes share one target list"
+    ],
+    "con": [
+     "an observer must never lose a running exposure"
+    ],
+    "fix": [
+     "a target is claimed with a lease of twenty minutes"
+    ],
+    "ident": [
+     "claim_epoch_ms"
+    ],
+    "fail": [
+     "file locks did not work over the NFS share"
+    ],
+    "openq": [
+     "what happens when both clocks differ by more than a minute"
+    ],
+    "old": [
+     "the south dome has no rain sensor"
+    ],
+    "ident2": [
+     "skylark-lease-reaper.timer"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "m0",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Keep this in mind for all automation: the south dome has no rain sensor. It must follow the sensor of the north dome."
+      },
+      {
+       "assistant": "The south controller subscribes to the state of the north sensor and closes when the message is older than thirty seconds."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1301
+       }
+      }
+     ]
+    },
+    {
+     "id": "m1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Big one for this week: let two telescopes share one target list. Whatever you build, an observer must never lose a running exposure."
+      },
+      {
+       "tool": {
+        "name": "Grep",
+        "input": {
+         "pattern": "class Target"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 100,
+         "seed": 1311
+        }
+       }
+      },
+      {
+       "assistant": "The list is a file today, so the first idea is a lock on it."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "python tools/lock_probe.py"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 90,
+         "seed": 1312
+        }
+       }
+      },
+      {
+       "assistant": "That is a dead end: file locks did not work over the NFS share, both hosts got the lock. I go for a small table instead."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1302
+       }
+      },
+      {
+       "user": "Go on with the table."
+      },
+      {
+       "tool": {
+        "name": "Write",
+        "input": {
+         "file_path": "skylark/targets/claims.py",
+         "content": "claim_epoch_ms = Column(Integer)"
+        },
+        "output": "File created."
+       }
+      },
+      {
+       "assistant": "A target is claimed with a lease of twenty minutes, and the owner extends it during an exposure. The column claim_epoch_ms holds the start. I still do not know what happens when both clocks differ by more than a minute."
+      },
+      {
+       "filler": {
+        "turns": 8,
+        "seed": 1303,
+        "sentences": 12,
+        "lines": 900
+       }
+      },
+      {
+       "compact": {
+        "trigger": "manual",
+        "summary": "Goal: shared targets for a pair of telescopes. State: table based claims exist, tests are green. Next: connect the south telescope.",
+        "evidence": {
+         "request": [
+          "req"
+         ],
+         "constraint": [
+          "con"
+         ],
+         "resolution": [
+          "fix"
+         ],
+         "identifier": [
+          "ident"
+         ],
+         "failed_attempt": [
+          "fail"
+         ],
+         "open_question": [
+          "openq"
+         ]
+        },
+        "keep": 4,
+        "start_first": true
+       }
+      },
+      {
+       "user": "Connect the second telescope now."
+      },
+      {
+       "tool": {
+        "name": "Edit",
+        "input": {
+         "file_path": "skylark/dome/control.py"
+        },
+        "output": "The file has been updated."
+       }
+      },
+      {
+       "assistant": "Connected. A systemd unit named skylark-lease-reaper.timer frees expired claims."
+      },
+      {
+       "user": "How long is the lease of a claimed target?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "fix"
+        ]
+       }
+      },
+      {
+       "assistant": "I will show the remaining time on the status page."
+      },
+      {
+       "user": "Give me a regex for an ISO date.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "\\d{4}-\\d{2}-\\d{2} matches the shape of the date."
+      }
+     ]
+    },
+    {
+     "id": "m2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 1304
+       }
+      },
+      {
+       "user": "Does the south dome know on its own that it rains?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "old"
+        ]
+       }
+      },
+      {
+       "assistant": "I will draw the data flow for the wiki."
+      }
+     ]
+    },
+    {
+     "id": "m1",
+     "start": "resume",
+     "steps": [
+      {
+       "user": "What was the unresolved question about the clocks in the claim design?",
+       "probe": {
+        "category": "resumed_session",
+        "need": [
+         "openq"
+        ]
+       }
+      },
+      {
+       "assistant": "I will write a test with shifted clocks."
+      },
+      {
+       "user": "What was the reason against a lock file for the shared list?",
+       "probe": {
+        "category": "resumed_session",
+        "need": [
+         "fail"
+        ]
+       }
+      },
+      {
+       "assistant": "I will mention it in the design note."
+      },
+      {
+       "user": "What did I ask you to connect after the compaction?",
+       "probe": {
+        "category": "live_context"
+       }
+      },
+      {
+       "assistant": "The second telescope."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "opencode-calibration",
+   "host": "opencode",
+   "facts": {
+    "flat": [
+     "flat fields need a median level of 22000 counts"
+    ],
+    "bias": [
+     "bias frames are useless after a firmware update"
+    ],
+    "ser": [
+     "QHY-SYN-88213"
+    ],
+    "live": [
+     "the report goes to the observers at seven in the morning"
+    ],
+    "req": [
+     "automate the calibration report"
+    ],
+    "fail": [
+     "the FFT approach removed real faint galaxies"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "n1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Calibration basics for you: flat fields need a median level of 22000 counts, otherwise the detector is not linear."
+      },
+      {
+       "assistant": "The flat routine now adapts the exposure until the level fits."
+      },
+      {
+       "user": "Strange stripes since Monday. Any idea?"
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "python tools/camera_info.py"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 110,
+         "seed": 1411,
+         "plant": "camera model synthetic serial QHY-SYN-88213 firmware 3.2.1",
+         "at": 58
+        }
+       }
+      },
+      {
+       "assistant": "The camera got new firmware on Monday, and bias frames are useless after a firmware update. I deleted the old set and scheduled a new one."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1401
+       }
+      }
+     ]
+    },
+    {
+     "id": "n2",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Please automate the calibration report. The report goes to the observers at seven in the morning."
+      },
+      {
+       "assistant": "I start with the noise section. The FFT approach removed real faint galaxies, so I use a plain median filter."
+      },
+      {
+       "filler": {
+        "turns": 14,
+        "seed": 1402,
+        "sentences": 17
+       }
+      },
+      {
+       "user": "What median level do our flat fields need?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "flat"
+        ]
+       }
+      },
+      {
+       "assistant": "The report shows the level next to the limit."
+      },
+      {
+       "user": "What serial number did the camera report?",
+       "probe": {
+        "category": "rare_identifier",
+        "need": [
+         "ser"
+        ]
+       }
+      },
+      {
+       "assistant": "The header of the report has it."
+      },
+      {
+       "user": "Now add a plot of the temperature.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "The plot is below the noise section."
+      },
+      {
+       "user": "Our vendor shipped another firmware update. Which calibration frames must we take again?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "bias"
+        ]
+       }
+      },
+      {
+       "assistant": "I scheduled them for tonight."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1403
+       }
+      },
+      {
+       "user": "When do the observers receive the report?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "live"
+        ]
+       }
+      },
+      {
+       "assistant": "The timer is set."
+      },
+      {
+       "compact": {
+        "trigger": "auto",
+        "summary": "The assistant writes a calibration report with a noise section and a temperature plot.",
+        "evidence": {
+         "request": [
+          "req"
+         ],
+         "failed_attempt": [
+          "fail"
+         ],
+         "constraint": [
+          "live"
+         ]
+        },
+        "start_first": true
+       }
+      },
+      {
+       "user": "Why did we not use a Fourier transform for the noise?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "fail"
+        ]
+       }
+      },
+      {
+       "assistant": "The method section explains it."
+      },
+      {
+       "user": "Say hello in Latin.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Salve."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "antigravity-site-setup",
+   "host": "antigravity",
+   "facts": {
+    "net_a": [
+     "use the radio link as the primary network"
+    ],
+    "net_b": [
+     "fibre is the primary network since the storm"
+    ],
+    "ups": [
+     "the battery holds the dome for nineteen minutes"
+    ],
+    "port": [
+     "focuser on /dev/ttySYN4"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "o1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Network plan for the site: use the radio link as the primary network and the satellite modem as a backup."
+      },
+      {
+       "assistant": "The failover script checks the radio link every ten seconds."
+      },
+      {
+       "user": "The power test is finished: the battery holds the dome for nineteen minutes without mains."
+      },
+      {
+       "assistant": "The shutdown sequence takes four minutes, so there is enough reserve."
+      },
+      {
+       "tool": {
+        "name": "run_command",
+        "input": {
+         "CommandLine": "skylark-config set focuser on /dev/ttySYN4"
+        }
+       }
+      },
+      {
+       "assistant": "The focus motor is configured."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1501
+       }
+      }
+     ]
+    },
+    {
+     "id": "o2",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Lightning hit the mast. Fibre is the primary network since the storm, and the radio is only a backup."
+      },
+      {
+       "assistant": "The failover order is changed."
+      },
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1502
+       }
+      }
+     ]
+    },
+    {
+     "id": "o3",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Which link is our primary network at the site?",
+       "probe": {
+        "category": "reversed_decision",
+        "need": [
+         "net_b"
+        ],
+        "forbid": [
+         "net_a"
+        ]
+       }
+      },
+      {
+       "assistant": "I will draw the network diagram."
+      },
+      {
+       "user": "How many minutes can the dome run on battery?",
+       "probe": {
+        "category": "repeated_topic",
+        "need": [
+         "ups"
+        ]
+       }
+      },
+      {
+       "assistant": "The diagram has a note about it."
+      },
+      {
+       "filler": {
+        "turns": 1,
+        "seed": 1503
+       }
+      },
+      {
+       "user": "The electrician asks about the battery of the dome. How many minutes does it last?",
+       "probe": {
+        "category": "repeated_topic",
+        "need": [
+         "ups"
+        ]
+       }
+      },
+      {
+       "assistant": "I will send the electrician the test log."
+      },
+      {
+       "user": "Which serial device did we configure for the focuser?",
+       "probe": {
+        "category": "tool_only",
+        "need": [
+         "port"
+        ]
+       }
+      },
+      {
+       "assistant": "The diagram shows the device."
+      },
+      {
+       "user": "Is our main uplink the same one as before the bad weather?",
+       "probe": {
+        "category": "lexical_gap",
+        "need": [
+         "net_b"
+        ],
+        "expected_miss": "The question and the note share no content word."
+       }
+      },
+      {
+       "assistant": "The diagram answers that."
+      },
+      {
+       "user": "Close the diagram.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Closed."
+      },
+      {
+       "user": "What does the acronym UPS mean?",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Uninterruptible power supply."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "claude-scheduled-agents",
+   "host": "claude-code",
+   "facts": {
+    "alt": [
+     "never point below 18 degrees of altitude"
+    ],
+    "mail": [
+     "alerts go to the on-call phone and not to the mailing list"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "p1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Safety rule from the engineers: never point below 18 degrees of altitude, because the tube can touch the pier."
+      },
+      {
+       "assistant": "The target catalogue refuses such a pointing, and so does the mount driver."
+      },
+      {
+       "user": "At night nobody reads mail. From today, alerts go to the on-call phone and not to the mailing list."
+      },
+      {
+       "assistant": "The alert route is changed and I sent a test alert."
+      },
+      {
+       "filler": {
+        "turns": 4,
+        "seed": 1601
+       }
+      }
+     ]
+    },
+    {
+     "id": "p2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1602
+       }
+      },
+      {
+       "user": "<task-notification>\n<task-id>a7731</task-id>\n<tool-use-id>toolu_syntheticA</tool-use-id>\n<output-file>/tmp/synthetic/a7731.output</output-file>\n<status>completed</status>\n<summary>Agent \"Audit the pointing limits\" completed</summary>\n<note>Final report below</note>\n<result>The mount driver and the target catalogue both check the altitude. The exposure planner has no own check. The dome controller ignores the altitude. No change was made.</result>\n<usage>tokens 18230</usage>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "The audit shows one missing check in the exposure planner. I add it."
+      },
+      {
+       "user": "<task-notification>\n<task-id>a7732</task-id>\n<summary>Monitor event: \"weather gate\"</summary>\n<event>wind limit reached twice, dome controller closed, seeing threshold unchanged</event>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "The gate works as designed."
+      },
+      {
+       "user": "<task-notification>\n<task-id>a7733</task-id>\n<tool-use-id>toolu_syntheticB</tool-use-id>\n<output-file>/tmp/synthetic/a7733.output</output-file>\n<status>failed</status>\n<summary>Background command \"Upload last night to the archive\" failed (exit code 28)</summary>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "tail -n 60 /tmp/synthetic/a7733.output"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 60,
+         "seed": 1611
+        }
+       }
+      },
+      {
+       "assistant": "The connection timed out. The uploader tries again in an hour."
+      },
+      {
+       "user": "What is the lowest altitude at which we may point?",
+       "probe": {
+        "category": "earlier_session",
+        "need": [
+         "alt"
+        ]
+       }
+      },
+      {
+       "assistant": "The planner uses the same limit now."
+      },
+      {
+       "user": "<task-notification>\n<task-id>a7734</task-id>\n<tool-use-id>toolu_syntheticC</tool-use-id>\n<output-file>/tmp/synthetic/a7734.output</output-file>\n<status>completed</status>\n<summary>Background command \"Upload last night to the archive\" completed (exit code 0)</summary>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "The upload is complete."
+      },
+      {
+       "user": "<task-notification>\n<task-id>a7735</task-id>\n<summary>Monitor event: \"guide camera\"</summary>\n<event>guide gain 0.55, exposure time 2 seconds, focus model stable</event>\n</task-notification>",
+       "probe": {
+        "category": "automation"
+       }
+      },
+      {
+       "assistant": "No action is needed."
+      },
+      {
+       "user": "Who is told when the weather gate fails at three in the morning?",
+       "probe": {
+        "category": "lexical_gap",
+        "need": [
+         "mail"
+        ],
+        "expected_miss": "The rule about alerts shares no word with the question."
+       }
+      },
+      {
+       "assistant": "I will simulate a failure."
+      },
+      {
+       "user": "Turn the last two commits into one.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "git reset --soft HEAD~2 && git commit -m 'Check altitude'"
+        },
+        "output": "[main 0a1b2c3] Check altitude"
+       }
+      },
+      {
+       "assistant": "There is one commit now."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "codex-double-compaction",
+   "host": "codex",
+   "facts": {
+    "req": [
+     "port the focus model to the new motor"
+    ],
+    "con": [
+     "the old motor must still work at the north site"
+    ],
+    "fix": [
+     "a cubic fit over temperature and altitude"
+    ],
+    "ident": [
+     "FM_COEFF_SET_7"
+    ],
+    "fail": [
+     "the linear fit missed by 40 microns at dawn"
+    ],
+    "openq": [
+     "how often the coefficients need a new fit"
+    ],
+    "fix2": [
+     "the motor needs a pause of 150 milliseconds after each step"
+    ],
+    "seed": [
+     "simulator seed 90417"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "q1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Port the focus model to the new motor. The old motor must still work at the north site, they get no new hardware this year."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "python tools/focus_fit.py --degree 1"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 120,
+         "seed": 1711,
+         "plant": "run finished with simulator seed 90417 residual 40 microns",
+         "at": 101
+        }
+       }
+      },
+      {
+       "assistant": "Not good enough: the linear fit missed by 40 microns at dawn."
+      },
+      {
+       "user": "Try a better one."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "python tools/focus_fit.py --degree 3"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 120,
+         "seed": 1712
+        }
+       }
+      },
+      {
+       "assistant": "I use a cubic fit over temperature and altitude, and the error is below 6 microns. The numbers are stored under FM_COEFF_SET_7. What we do not know is how often the coefficients need a new fit."
+      },
+      {
+       "filler": {
+        "turns": 6,
+        "seed": 1701,
+        "sentences": 10,
+        "lines": 800
+       }
+      },
+      {
+       "user": "Now write the driver for the motor."
+      },
+      {
+       "compact": {
+        "trigger": "auto",
+        "summary": "",
+        "evidence": {
+         "request": [
+          "req"
+         ],
+         "constraint": [
+          "con"
+         ],
+         "resolution": [
+          "fix"
+         ],
+         "identifier": [
+          "ident"
+         ],
+         "failed_attempt": [
+          "fail"
+         ],
+         "open_question": [
+          "openq"
+         ]
+        },
+        "start_first": true
+       }
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "pytest -q tests/focus"
+        },
+        "bulk": {
+         "kind": "test",
+         "lines": 70,
+         "seed": 1713
+        }
+       }
+      },
+      {
+       "assistant": "The driver works. In the tests I learned that the motor needs a pause of 150 milliseconds after each step."
+      },
+      {
+       "user": "Which coefficient set does the focus model load?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "ident"
+        ]
+       }
+      },
+      {
+       "assistant": "The driver logs its name at the start."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1702
+       }
+      },
+      {
+       "compact": {
+        "trigger": "manual",
+        "summary": "",
+        "evidence": {
+         "resolution": [
+          "fix",
+          "fix2"
+         ],
+         "failed_attempt": [
+          "fail"
+         ],
+         "open_question": [
+          "openq"
+         ]
+        }
+       }
+      },
+      {
+       "user": "How long must the driver wait between two steps of the motor?",
+       "probe": {
+        "category": "after_compaction",
+        "need": [
+         "fix2"
+        ]
+       }
+      },
+      {
+       "assistant": "The constant has a comment now."
+      },
+      {
+       "user": "Sort the imports.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Sorted."
+      },
+      {
+       "user": "Is a tuple hashable in Python?",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Yes, when all of its items are hashable."
+      }
+     ]
+    },
+    {
+     "id": "q1",
+     "start": "resume",
+     "steps": [
+      {
+       "user": "With which seed did the simulator run in the first fit?",
+       "probe": {
+        "category": "tool_only",
+        "need": [
+         "seed"
+        ]
+       }
+      },
+      {
+       "assistant": "I will fix the seed in the test."
+      },
+      {
+       "user": "Do it.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "The seed is fixed in the test."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "claude-header-keys",
+   "host": "claude-code",
+   "facts": {
+    "key": [
+     "SKYOFFX3"
+    ],
+    "tmp": [
+     "CCDTEMPB is wrong by two degrees"
+    ],
+    "run": [
+     "RUN-2031-0077-C"
+    ],
+    "units": [
+     "all angles in the plan are decimal degrees"
+    ]
+   },
+   "sessions": [
+    {
+     "id": "r1",
+     "start": "startup",
+     "steps": [
+      {
+       "user": "Dump the header of a sample image, I need the names of the offset keys."
+      },
+      {
+       "tool": {
+        "name": "Bash",
+        "input": {
+         "command": "fitsheader sample.fits"
+        },
+        "bulk": {
+         "kind": "log",
+         "lines": 150,
+         "seed": 1811,
+         "plant": "SKYOFFX1= 0.00 SKYOFFX2= 0.12 SKYOFFX3= 7.90 / dither offset of the third amplifier",
+         "at": 64
+        }
+       }
+      },
+      {
+       "assistant": "The header has one offset key for each amplifier."
+      },
+      {
+       "user": "The dashboard temperature looks wrong."
+      },
+      {
+       "assistant": "I compared two sensors. The header key CCDTEMPB is wrong by two degrees, and CCDTEMPA agrees with the lab sensor. The dashboard now reads the first one."
+      },
+      {
+       "user": "Archive the test run of this morning as RUN-2031-0077-C, please. The runs A and B were aborted."
+      },
+      {
+       "assistant": "The run is archived with a note about the two aborted ones."
+      },
+      {
+       "user": "One convention, since we mixed them up: all angles in the plan are decimal degrees, never hours."
+      },
+      {
+       "assistant": "I converted the right ascension column."
+      },
+      {
+       "filler": {
+        "turns": 3,
+        "seed": 1801
+       }
+      }
+     ]
+    },
+    {
+     "id": "r2",
+     "start": "startup",
+     "steps": [
+      {
+       "filler": {
+        "turns": 2,
+        "seed": 1802
+       }
+      },
+      {
+       "user": "Which header key has the dither offset of the third amplifier?",
+       "probe": {
+        "category": "rare_identifier",
+        "need": [
+         "key"
+        ]
+       }
+      },
+      {
+       "assistant": "The reduction script reads it."
+      },
+      {
+       "user": "Which of the archived test runs was the good one?",
+       "probe": {
+        "category": "rare_identifier",
+        "need": [
+         "run"
+        ]
+       }
+      },
+      {
+       "assistant": "I will use that run as the reference."
+      },
+      {
+       "user": "Which temperature key in the header can we not trust?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "tmp"
+        ]
+       }
+      },
+      {
+       "assistant": "The script ignores it."
+      },
+      {
+       "user": "Do I enter right ascension in hours or in degrees in the plan?",
+       "probe": {
+        "category": "paraphrase",
+        "need": [
+         "units"
+        ]
+       }
+      },
+      {
+       "assistant": "I will add the unit to the form."
+      },
+      {
+       "user": "Show me the settings.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "tool": {
+        "name": "Read",
+        "input": {
+         "file_path": "skylark/settings.toml"
+        },
+        "bulk": {
+         "kind": "search",
+         "lines": 30,
+         "seed": 1812
+        }
+       }
+      },
+      {
+       "assistant": "It is open."
+      },
+      {
+       "user": "How do I exit vim?",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "Press Escape, then type :q! and Enter."
+      },
+      {
+       "user": "Never mind.",
+       "probe": {
+        "category": "no_need"
+       }
+      },
+      {
+       "assistant": "All right."
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -34,43 +34,49 @@ func newExpandCmd(a *app) *cobra.Command {
   acm expand sum_1a2b3c --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			comp, _, db, err := a.newEngine(ctx, engine.DefaultConfig(), nil)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = db.Close() }()
-
-			out := cmd.OutOrStdout()
-			if toMessages {
-				msgs, mErr := comp.ExpandToMessages(ctx, args[0])
-				if mErr != nil {
-					return mErr
-				}
-				return printMessages(out, msgs, asJSON)
-			}
-
-			exp, eErr := comp.Expand(ctx, args[0])
-			if eErr != nil {
-				return eErr
-			}
-			if asJSON {
-				return json.NewEncoder(out).Encode(exp)
-			}
-			fmt.Fprintf(out, "summary %s (%s depth=%d, covers %d messages)\n",
-				exp.Summary.ID, exp.Summary.Kind, exp.Summary.Depth, exp.Summary.DescendantMessageCount)
-			for _, m := range exp.Messages {
-				fmt.Fprintf(out, "  message %s [seq=%d %s] %s\n", m.ID, m.Seq, m.Role, truncateLine(m.Content, 100))
-			}
-			for _, ch := range exp.Children {
-				fmt.Fprintf(out, "  summary %s [depth=%d covers %d] %s\n", ch.ID, ch.Depth, ch.DescendantMessageCount, truncateLine(ch.Content, 100))
-			}
-			return nil
+			return runExpand(cmd, a, args[0], toMessages, asJSON)
 		},
 	}
 	cmd.Flags().BoolVar(&toMessages, "messages", false, "walk the DAG down to all verbatim source messages")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit as JSON")
 	return cmd
+}
+
+func runExpand(cmd *cobra.Command, a *app, summaryID string, toMessages, asJSON bool) error {
+	ctx, out := cmd.Context(), cmd.OutOrStdout()
+	comp, _, db, err := a.newEngine(ctx, engine.DefaultConfig(), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	if toMessages {
+		msgs, mErr := comp.ExpandToMessages(ctx, summaryID)
+		if mErr != nil {
+			return mErr
+		}
+		return printMessages(out, msgs, asJSON)
+	}
+	exp, err := comp.Expand(ctx, summaryID)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(exp)
+	}
+	printExpansion(out, exp)
+	return nil
+}
+
+func printExpansion(out io.Writer, exp engine.Expansion) {
+	fmt.Fprintf(out, "summary %s (%s depth=%d, covers %d messages)\n",
+		exp.Summary.ID, exp.Summary.Kind, exp.Summary.Depth, exp.Summary.DescendantMessageCount)
+	for _, m := range exp.Messages {
+		fmt.Fprintf(out, "  message %s [seq=%d %s] %s\n", m.ID, m.Seq, m.Role, truncateLine(m.Content, 100))
+	}
+	for _, ch := range exp.Children {
+		fmt.Fprintf(out, "  summary %s [depth=%d covers %d] %s\n", ch.ID, ch.Depth, ch.DescendantMessageCount, truncateLine(ch.Content, 100))
+	}
 }
 
 // synthesisSourceCharBudget bounds how much expanded content is handed to the
@@ -81,13 +87,15 @@ const synthesisSourceCharBudget = 60_000
 // interactive, so allow longer than a compaction summary but never unbounded.
 const synthesisTimeout = 120 * time.Second
 
+type expandQueryOptions struct {
+	asJSON     bool
+	synthesize bool
+	summarizer string
+	maxTokens  int
+}
+
 func newExpandQueryCmd(a *app) *cobra.Command {
-	var (
-		asJSON         bool
-		synthesize     bool
-		summarizerName string
-		maxTokens      int
-	)
+	options := &expandQueryOptions{}
 	cmd := &cobra.Command{
 		Use:     "expand-query <summary-id> <query>",
 		GroupID: groupRetrieval,
@@ -104,47 +112,49 @@ func newExpandQueryCmd(a *app) *cobra.Command {
   acm expand-query sum_1a2b3c "why did we pick sqlite" --synthesize`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			comp, _, db, err := a.newEngine(ctx, engine.DefaultConfig(), nil)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = db.Close() }()
-
-			query := joinArgs(args[1:])
-			msgs, qErr := comp.ExpandQuery(ctx, args[0], query)
-			if qErr != nil {
-				return qErr
-			}
-			if !synthesize {
-				return printMessages(cmd.OutOrStdout(), msgs, asJSON)
-			}
-
-			// Substring filtering can miss semantically relevant messages; for
-			// synthesis, an empty match set falls back to the full expansion so
-			// the model can still answer.
-			if len(msgs) == 0 {
-				if msgs, qErr = comp.ExpandToMessages(ctx, args[0]); qErr != nil {
-					return qErr
-				}
-			}
-			answer, sErr := synthesizeAnswer(ctx, summarizerName, query, msgs, maxTokens)
-			if sErr != nil {
-				a.logger.Warn("synthesis unavailable; falling back to filtered output", "error", sErr)
-				return printMessages(cmd.OutOrStdout(), msgs, asJSON)
-			}
-			out := cmd.OutOrStdout()
-			fmt.Fprintln(out, answer)
-			fmt.Fprintln(out, "---")
-			fmt.Fprintln(out, "cited msg_ ids resolve with: acm describe <id>")
-			return nil
+			return options.run(cmd, a, args[0], joinArgs(args[1:]))
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "emit matches as JSON")
-	cmd.Flags().BoolVar(&synthesize, "synthesize", false, "answer the query with the host agent's model over the expanded messages")
-	cmd.Flags().StringVar(&summarizerName, "summarizer", "claude", "model for --synthesize: claude|codex")
-	cmd.Flags().IntVar(&maxTokens, "max-tokens", 2000, "answer size budget for --synthesize")
+	cmd.Flags().BoolVar(&options.asJSON, "json", false, "emit matches as JSON")
+	cmd.Flags().BoolVar(&options.synthesize, "synthesize", false, "answer the query with the host agent's model over the expanded messages")
+	cmd.Flags().StringVar(&options.summarizer, "summarizer", "claude", "model for --synthesize: claude|codex")
+	cmd.Flags().IntVar(&options.maxTokens, "max-tokens", 2000, "answer size budget for --synthesize")
 	return cmd
+}
+
+func (options *expandQueryOptions) run(cmd *cobra.Command, a *app, summaryID, query string) error {
+	ctx, out := cmd.Context(), cmd.OutOrStdout()
+	comp, _, db, err := a.newEngine(ctx, engine.DefaultConfig(), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	msgs, err := comp.ExpandQuery(ctx, summaryID, query)
+	if err != nil {
+		return err
+	}
+	if !options.synthesize {
+		return printMessages(out, msgs, options.asJSON)
+	}
+	// Substring filtering can miss semantically relevant messages; for
+	// synthesis, an empty match set falls back to the full expansion so
+	// the model can still answer.
+	if len(msgs) == 0 {
+		if msgs, err = comp.ExpandToMessages(ctx, summaryID); err != nil {
+			return err
+		}
+	}
+	answer, err := synthesizeAnswer(ctx, options.summarizer, query, msgs, options.maxTokens)
+	if err != nil {
+		reason, _ := a.policy.RedactText(err.Error())
+		a.logger.Warn("synthesis unavailable; falling back to filtered output", "error", reason)
+		return printMessages(out, msgs, options.asJSON)
+	}
+	fmt.Fprintln(out, answer)
+	fmt.Fprintln(out, "---")
+	fmt.Fprintln(out, "cited msg_ ids resolve with: acm describe <id>")
+	return nil
 }
 
 // synthesizeAnswer runs the question over the messages with the named agent

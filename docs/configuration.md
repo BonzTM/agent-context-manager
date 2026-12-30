@@ -14,18 +14,131 @@ These are available on every command:
 | `--log-level` | `ACM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 | `--log-json` | `ACM_LOG_JSON` | `false` | Emit JSON logs instead of text |
 
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success |
+| `1` | Failure |
+| `2` | Wrong usage: an unknown command or flag, or a wrong flag value or argument |
+
+`acm hook` never exits 2. See [Hook failures](integrations.md#hook-failures).
+
 ## Database path resolution
 
-When `--db` is not given, the database path is resolved in this order:
+Every session of a project uses one database. `acm` selects it in this order:
 
-1. `$ACM_DB`
-2. `$CLAUDE_PROJECT_DIR/.acm/acm.db` (Claude Code sets this for spawned tools)
-3. The nearest ancestor directory containing a `.acm/` directory
-4. `<current working directory>/.acm/acm.db`
+1. `--db`
+2. `$ACM_DB`
+3. `<project root>/.acm/acm.db`, where the project root comes from a start
+   directory
 
-This makes a project resolve to the same database regardless of which
-subdirectory a command is invoked from. The working directory alone is never
-trusted, because agents launch tools from varying directories.
+The start directory is the first of these that is available:
+
+1. The directory in the hook payload: `workspacePaths[0]`, else `cwd`. It must
+   be an absolute path of an existing directory.
+2. `$CLAUDE_PROJECT_DIR`. Claude Code keeps it at the directory where the
+   session started, even after the session enters a worktree.
+3. The working directory of the process.
+
+### Project root
+
+| Start directory | Project root |
+|------|---------|
+| Inside a git repository | The main checkout. `acm` never looks above it |
+| Inside a linked worktree | The main checkout. A `.acm/` in the worktree is ignored |
+| Inside a submodule | The submodule. In a linked worktree of the superproject, the same submodule of the main checkout, if it is initialized there |
+| Inside a repository nested in another one | The nested repository |
+| In a worktree of a bare repository | The directory whose `.git` file points at the bare repository, else the bare repository itself |
+| Below a `.git` file that is damaged or points nowhere | The directory that contains the `.git` file |
+| Outside git | The nearest ancestor that has a `.acm/`, else the start directory |
+
+Outside git, the walk stops below `$HOME`. A `~/.acm/` is used only by sessions
+that run in `$HOME` itself. `acm` reads git's files directly and does not run
+`git`. Symbolic links are resolved first.
+
+A repository made with `git init --separate-git-dir` does not record its main
+checkout. Its linked worktrees share a database in the git directory, and the
+main checkout keeps its own.
+
+### Behavior on each host
+
+| Host | Start directory |
+|------|---------|
+| Claude Code | `cwd` in the hook payload |
+| Codex | `cwd` in the hook or notify payload |
+| Antigravity | `workspacePaths[0]` in the hook payload, else `cwd` |
+| OpenCode | The location's directory. The plugin runs `acm` there and removes an inherited `CLAUDE_PROJECT_DIR` |
+
+A session that changes directory keeps its database while it stays in the same
+repository, including its worktrees. When it moves to another repository, later
+events go to that repository's database under the same session ID. Commands that
+an agent runs in a shell resolve from `$CLAUDE_PROJECT_DIR` or the shell's
+working directory, so use `--db` to read the other database.
+
+## Repairing mixed or stranded databases
+
+Releases up to 1.4.0 gave each linked worktree its own database. They could also
+pool unrelated projects in the `.acm/` of a parent directory, and they opened
+the wrong file when a path contained `#`, `?` or `%`. `acm doctor` warns about
+databases that need a repair. The warning does not change its exit code.
+
+WARNING: `--apply` removes conversations from the source database after it
+verifies the copies. Run the preview first. Use `--keep-source` to keep them.
+
+1. Go to the project, or name a database with `--db`.
+2. Run `acm rehome`. It prints counts, sizes and paths, and changes nothing.
+3. Run `acm rehome --apply`.
+
+```sh
+acm rehome                                      # this project and its worktrees
+acm --db ~/git/.acm/acm.db rehome --apply       # split a pooled database
+acm --db sub/.acm/acm.db rehome --apply         # import a subdirectory's database
+```
+
+- **Assignment.** A conversation goes to the project in which most of its
+  messages were recorded, according to the directory in the stored host events.
+  A directory without a known project counts as a vote to stay. OpenCode events
+  carry no directory, so those conversations stay in a pooled database.
+- **Deleted directories.** `acm` infers the project of a directory that is gone,
+  such as a deleted worktree. It does so only when all evidence names one
+  existing repository. Two candidates, or a rollout remote that differs from the
+  candidate's `origin`, leave the directory unresolved.
+
+  | `why` in the output | Evidence |
+  |------|---------|
+  | `recorded` | The directory still exists |
+  | `map` | A `--map` rule |
+  | `below-repository` | The path is below a repository that still exists |
+  | `worktree-layout` | The path names the repository: `.t3/worktrees/<repo>/<id>`, `.codex/worktrees/<id>/<repo>`, `<repo>/.claude/worktrees/<id>` or `<repo>/.worktrees/<branch>` |
+  | `codex-remote` | The Codex rollout still exists, and its remote matches one repository |
+  | `worktree-database` | The database is in a linked worktree of this project |
+
+- **Maps.** The preview prints an `unresolved` line for each directory that keeps
+  conversations in place. Assign them with
+  `--map <old-path-prefix>=<project-root>`. You can repeat the flag. The longest
+  prefix wins, a map takes precedence over inference, and a directory that still
+  belongs to a project ignores it.
+- **Worktrees.** A conversation without a directory in a linked worktree's
+  database belongs to the project of that worktree.
+- **Verification.** `acm` commits the copy to disk, compares every row and the
+  SHA-256 hash of every offloaded file, and then deletes the source rows. You
+  can interrupt the command and run it again.
+- **Sessions in both databases.** Messages are merged by the time at which
+  they occurred, and equal messages collapse. Neither database's own order changes. The active window keeps the widest summaries and
+  every message that they do not cover. If one message has different content in
+  the two databases, the conversation stays in both, and the command fails.
+- **Paths in summaries.** Offloaded files move, and `acm describe <file-id>`
+  shows the new path. Summary text is not rewritten, so it can name the old one.
+- **Privacy.** Moved text is not filtered again by the target's policy.
+- **Other files.** `acm` deletes a source file only if it is its own offloaded file.
+  `kept_files` counts the recorded files that it leaves in place.
+
+The command leaves empty source databases in place. Their free pages still hold the
+old text, and moved offloaded files are deleted without being overwritten. Run
+`acm scrub --apply` on the source and the target afterwards; see
+[Upgrading](upgrading.md). `acm rehome` refuses to run when a
+database has tables or columns that this version of `acm` does not know.
 
 ## Project layout
 
@@ -35,13 +148,21 @@ All state lives under `<project>/.acm/`:
 .acm/
   .gitignore      Written on creation (`*`) so the directory self-excludes
   acm.db          SQLite database (created automatically)
-  backups/        Snapshots written by `acm backup`
+  backups/        Snapshots written by `acm backup` and `acm prune --apply`
   files/          Offloaded large-file payloads
+  hook-failures.jsonl  Failed hooks of recent days: time, host, event and step
   init/<agent>/   Integration assets written by `acm init`
 ```
 
 The `.acm/` directory is excluded from version control automatically: acm writes
 a `*` `.gitignore` into it on first use.
+
+On Unix, `acm` sets the database, its `-wal` and `-shm` files, and offloaded
+files to mode `0600`. Windows has no such mode. There, the files inherit the
+access control list of the project directory. A directory below your user profile
+is normally private to you, SYSTEM and administrators. A directory such as
+`C:\src` can be readable by other accounts, so restrict its access control list
+before you use `acm` there.
 
 ## Compaction tuning
 
@@ -58,13 +179,15 @@ a `*` `.gitignore` into it on first use.
 | `--leaf-target-tokens` | `600` | Target size of a leaf summary |
 | `--condensed-target-tokens` | `1000` | Target size of a condensed summary |
 | `--condense-fanout` | `4` | Same-depth summaries folded into one condensed node |
-| `--condense-chunk-tokens` | `8000` | Maximum source tokens folded into one condensed node |
+| `--condense-chunk-tokens` | `8000` | Maximum summary tokens replaced by one condensed node |
 | `--max-depth` | `3` | Maximum condensed-summary depth |
 | `--truncate-tokens` | `512` | Deterministic fallback summary size |
 | `--large-file-threshold` | `25000` | Offload compacted messages above this size; `0` disables |
 | `--max-iterations` | `200` | Maximum compaction operations per conversation |
 | `--hard-fraction` | `0.8` | Warn when a finished pass is still above this fraction |
 | `--summarizer` | `deterministic` | `deterministic`, `claude`, or `codex` |
+| `--upgrade` | `false` | Regenerate existing lower-quality summaries in place instead of compacting |
+| `--max-upgrades` | `50` with a model, `5000` without | Summaries tried by one `--upgrade` run (maximum 10000) |
 
 Compaction also runs opportunistically from the capture hooks on turn-ending
 events (`Stop`, `agent-turn-complete`) with the deterministic summarizer and
@@ -94,6 +217,12 @@ additive per-item diagnostic fields.
 ## Privacy policy
 
 ACM loads `.acm-policy.toml` from the project root before opening the store.
+It also loads the file from the session's directory, from a linked worktree, and
+from every directory above them up to `$HOME`. The most restrictive combination
+applies: redaction is on if any file leaves it on, all exclusions apply, and a
+value is allowed only if every file allows it. A directory without the file has
+no effect. With `--db` or `ACM_DB`, only the policy beside that database applies.
+This is also true for `acm --db <path> scrub`.
 Secret redaction defaults on even when the file is absent; the explicit
 `redact = false` setting is required to disable it. Session, tool, structured
 path, and content-class exclusions prevent matching messages from creating
@@ -106,30 +235,30 @@ Use `ignore_sessions` for sessions that receive neither recall nor writes, and
 
 ## Automatic recall
 
-Prompt hooks extract at most 12 salient terms and search both messages and the
-summary DAG before storing the new prompt. The default `--recall=5` candidate
-budget is 40 messages plus 10 summaries. Results are reranked against the
-process clock by lexical coverage, current conversation, message role,
-recency, active-summary status, source rank, and oversized-tool cost. At most
-two summaries and ten total items can be injected.
+A prompt hook injects at most 3 earlier statements and 1,500 characters, and often
+nothing. `acm hook --recall=0` turns recall off, and 1 or 2 lowers the limit. Values up
+to 10 are accepted for hooks from earlier versions and count as 3. No other setting
+exists.
 
-Recent non-tool messages protected by the default fresh-tail count and token
-floors are excluded from current-conversation candidates. Message results use
-`acm describe`; summary results use `acm expand`. See
-[Recall evaluation](recall-evaluation.md) for the fixture corpus, measured
-baseline, hard bounds, and regression command.
+A message shows an `acm describe` command and a summary an `acm expand` command. See
+[Recall evaluation](recall-evaluation.md) for the rules, the constants and the measured
+result, and [Integrations](integrations.md#automatic-recall) for each host.
 
 ## Summarizers
 
-- **`deterministic`** (default) — a structural, no-LLM summarizer. Fully offline
-  and reproducible. It compresses by truncation and structuring, so it is most
-  effective when the input is larger than the summary target.
+- **`deterministic`** (default) — an extractive, no-LLM summarizer. Fully offline
+  and reproducible. It selects verbatim statements, labels who said them, and keeps
+  explicit user rules and open questions first. See
+  [Summaries](architecture.md#summaries).
 - **`claude`** — reuses Claude Code's model via `claude -p` in headless mode.
 - **`codex`** — reuses Codex's model via `codex exec` in headless mode.
 
 The LLM summarizers reuse the host agent's existing authentication; `acm` stores
 no credentials of its own. Any failure (binary missing, authentication, rate
 limit) falls back to the deterministic summarizer, so compaction always succeeds.
+After three failures in a row, the model is not called again in that run.
+The command reports the number of fallbacks and the first reason. Existing
+summaries change only with `--upgrade`.
 Every headless model call has a 120-second deadline. On Unix the entire process
 group is terminated at the deadline; inherited output pipes have a final
 one-second drain bound on every platform.
@@ -173,7 +302,9 @@ Cancellation or a process failure leaves resume state in place and does not
 publish a partial output. Re-run the identical command to process only
 unfinished items and assemble one ordered result per input. Changing the input,
 processor contract, attempts, or byte limits requires removing the old state or
-choosing another `--state-dir`. A successful run removes its state directory.
+choosing another `--state-dir`. A state file with an unknown or duplicate member,
+for example from a newer version, also stops the run. A successful run removes its
+state directory.
 
 The `claude-agent` and `codex-agent` processors run a full host-agent loop for
 each attempt. Claude receives only `Read`, `Glob`, and `Grep`, plan permissions,

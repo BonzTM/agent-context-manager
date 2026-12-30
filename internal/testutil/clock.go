@@ -10,7 +10,7 @@ import (
 
 // FakeClock is a controllable, concurrency-safe core.Clock implementation for
 // tests. It satisfies the core.Clock seam (Now() time.Time) structurally. Time
-// never advances on its own: tests move it with Set or Advance, keeping
+// never advances on its own: tests move it with Advance, keeping
 // time-dependent behavior deterministic.
 type FakeClock struct {
 	mu  sync.Mutex
@@ -27,13 +27,6 @@ func (c *FakeClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
-}
-
-// Set moves the clock to t.
-func (c *FakeClock) Set(t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = t
 }
 
 // Advance moves the clock forward by d (negative d moves backward).

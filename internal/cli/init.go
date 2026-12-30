@@ -44,6 +44,9 @@ func newInitCmd(a *app) *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			agent := core.Agent(args[0])
+			if !agent.Valid() {
+				return usagef("init: unknown agent %q (want claude-code|codex|opencode|antigravity)", agent)
+			}
 			if global {
 				return runGlobalInit(cmd, agent, !dryRun)
 			}

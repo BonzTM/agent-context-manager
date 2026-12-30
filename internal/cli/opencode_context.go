@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/bonztm/agent-context-manager/internal/agents"
 	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/engine"
 	opencodectx "github.com/bonztm/agent-context-manager/internal/opencode"
@@ -22,6 +21,13 @@ const maxOpenCodeContextInput = 1 << 20
 type openCodeContextInput struct {
 	SessionID string `json:"session_id"`
 	Prompt    string `json:"prompt"`
+	// LiveMessageIDs are the host IDs of the messages in the request.
+	LiveMessageIDs []string `json:"live_message_ids"`
+	// ConfirmsRecovery says that the plugin returns the receipt of a recovery.
+	// Without it, no recovery is offered.
+	ConfirmsRecovery bool `json:"confirms_recovery"`
+	// RecoveryReceipt confirms a delivery. Such a request gets no plan.
+	RecoveryReceipt *opencodectx.RecoveryReceipt `json:"recovery_receipt"`
 }
 
 func newOpenCodeContextCmd(a *app) *cobra.Command {
@@ -32,20 +38,32 @@ func newOpenCodeContextCmd(a *app) *cobra.Command {
 		Long: "Reads {session_id,prompt} JSON on stdin and returns the versioned context\n" +
 			"plan consumed by ACM's embedded OpenCode plugin. The command archives context\n" +
 			"outside the protected fresh tail, assembles summary roots, and selects recall.\n" +
+			"With a recovery_receipt it records that a recovery reached the model instead.\n" +
 			"It is an integration protocol; interactive use is primarily for diagnostics.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			input, err := readOpenCodeContextInput(cmd.InOrStdin())
-			if err != nil {
-				return err
+			err := guard(func() error { return runOpenCodeContext(cmd, a) })
+			if _, panicked := errors.AsType[panicError](err); panicked {
+				a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "plan", err: err})
 			}
-			plan, err := buildOpenCodeContextPlan(cmd.Context(), a, input)
-			if err != nil {
-				return err
-			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
+			return err // the plugin then sends the request without a plan
 		},
 	}
+}
+
+func runOpenCodeContext(cmd *cobra.Command, a *app) error {
+	input, err := readOpenCodeContextInput(cmd.InOrStdin())
+	if err != nil {
+		return err
+	}
+	if input.RecoveryReceipt != nil {
+		return a.confirmOpenCodeRecovery(cmd.Context(), input)
+	}
+	plan, err := buildOpenCodeContextPlan(cmd.Context(), a, input)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
 }
 
 func readOpenCodeContextInput(reader io.Reader) (openCodeContextInput, error) {
@@ -89,27 +107,32 @@ func buildOpenCodeContextPlan(ctx context.Context, a *app, input openCodeContext
 			return opencodectx.Plan{}, fmt.Errorf("opencode-context: assemble: %w", err)
 		}
 	}
-	recall, err := openCodeRecall(ctx, sq, input, config)
-	if err != nil {
-		return opencodectx.Plan{}, err
-	}
 	externalIDs, err := activeExternalIDs(ctx, sq, items)
 	if err != nil {
 		return opencodectx.Plan{}, err
 	}
-	return opencodectx.BuildPlan(items, externalIDs, agents.RecallBlock(recall), config.FreshTailMessages)
-}
-
-func openCodeRecall(ctx context.Context, sq *store.SQLite, input openCodeContextInput, config engine.Config) ([]agents.RecallHit, error) {
-	hits, err := agents.AutomaticRecall(ctx, sq, agents.AutomaticRecallRequest{
-		Agent: core.AgentOpenCode, SessionID: input.SessionID, Prompt: input.Prompt,
-		Limit: 5, FreshTailMessages: config.FreshTailMessages,
-		FreshTailTokens: config.FreshTailTokens, Now: clock.Now(),
+	plan, err := opencodectx.BuildPlan(items, externalIDs, "", config.FreshTailMessages)
+	if err != nil {
+		return plan, err
+	}
+	if mode == privacy.SessionCapture && input.ConfirmsRecovery {
+		err = guard(func() (rErr error) {
+			plan.RecoveryText, plan.RecoveryReceipt, rErr = a.recoverOpenCode(ctx, sq, input)
+			return rErr
+		})
+		if err != nil {
+			a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recovery", err: err})
+		}
+	}
+	// After the recovery, so that both never quote the same message.
+	err = guard(func() (rErr error) {
+		plan.RecallText, rErr = a.recallForOpenCode(ctx, sq, input, items, plan)
+		return rErr
 	})
 	if err != nil {
-		return nil, fmt.Errorf("opencode-context: recall: %w", err)
+		a.recordHookFailure(core.AgentOpenCode, "opencode-context", hookFailure{stage: "recall", err: err})
 	}
-	return hits, nil
+	return plan, nil
 }
 
 func activeExternalIDs(ctx context.Context, sq *store.SQLite, items []engine.RenderedItem) (map[string]string, error) {

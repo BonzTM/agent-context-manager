@@ -22,7 +22,7 @@ func TestLoadResolvesExplicitFlagToAbsolutePath(t *testing.T) {
 }
 
 func TestLoadEnvDBPathTakesPrecedenceOverClaudeProjectDir(t *testing.T) {
-	dir := t.TempDir()
+	dir := canonicalPath(t.TempDir())
 	want := filepath.Join(dir, "custom.db")
 	t.Setenv(EnvDBPath, want)
 	t.Setenv(EnvClaudeProjectDir, filepath.Join(dir, "elsewhere"))
@@ -37,7 +37,7 @@ func TestLoadEnvDBPathTakesPrecedenceOverClaudeProjectDir(t *testing.T) {
 }
 
 func TestLoadClaudeProjectDirResolvesUnderDotAcm(t *testing.T) {
-	dir := t.TempDir()
+	dir := canonicalPath(t.TempDir())
 	t.Setenv(EnvClaudeProjectDir, dir)
 	// Ensure ACM_DB is not set in this test's environment.
 	t.Setenv(EnvDBPath, "")
@@ -56,7 +56,7 @@ func TestLoadClaudeProjectDirResolvesUnderDotAcm(t *testing.T) {
 }
 
 func TestLoadWalksUpToAncestorWithDotAcm(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalPath(t.TempDir())
 	if err := os.MkdirAll(filepath.Join(root, DirName), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestLoadDefaultLogLevelIsInfo(t *testing.T) {
 }
 
 func TestLoadWorkDirResolvesAncestorDotAcm(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalPath(t.TempDir())
 	if err := os.MkdirAll(filepath.Join(root, DirName), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestLoadWorkDirResolvesAncestorDotAcm(t *testing.T) {
 }
 
 func TestLoadEnvDBPathWinsOverWorkDir(t *testing.T) {
-	dir := t.TempDir()
+	dir := canonicalPath(t.TempDir())
 	want := filepath.Join(dir, "override.db")
 	t.Setenv(EnvDBPath, want)
 

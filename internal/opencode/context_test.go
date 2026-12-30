@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -37,6 +38,18 @@ func TestBuildPlanWithoutSummariesDoesNotArchive(t *testing.T) {
 	}
 	if plan.ArchivePlaceholder != "" || plan.SummaryText != "" || plan.ResumeNote != "" {
 		t.Fatalf("raw-only plan contains archive content: %+v", plan)
+	}
+}
+
+// The plugin requires lists. A nil slice would encode as null.
+func TestEmptyPlanEncodesLists(t *testing.T) {
+	plan, err := BuildPlan(nil, nil, "", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(plan)
+	if err != nil || string(encoded) != `{"version":1,"fresh_tail_messages":8,"fresh_message_ids":[],"summary_refs":[]}` {
+		t.Fatalf("plan = %s, %v", encoded, err)
 	}
 }
 

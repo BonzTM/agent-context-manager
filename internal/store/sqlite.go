@@ -19,13 +19,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	// modernc.org/sqlite registers the pure-Go "sqlite" driver, so acm builds
 	// with CGO_ENABLED=0 and ships a static binary (no libsqlite3, no cgo).
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // maxConns caps the pool at a single connection. SQLite allows one writer at a
@@ -37,11 +40,13 @@ const maxConns = 1
 // hanging on a wedged filesystem.
 const pingTimeout = 5 * time.Second
 
+// busyRetryDelay spaces connection attempts while another process holds the lock.
+const busyRetryDelay = 10 * time.Millisecond
+
 // DB is an open handle to an acm SQLite database. It wraps the *sql.DB pool and
 // is safe for concurrent use by the standard library's connection pool.
 type DB struct {
-	sql  *sql.DB
-	path string
+	sql *sql.DB
 }
 
 // Open opens (creating the parent directory and file as needed) the SQLite
@@ -53,14 +58,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, errors.New("store: empty database path")
 	}
 	if path != ":memory:" {
-		dir := filepath.Dir(path)
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return nil, fmt.Errorf("store: create db dir: %w", err)
-		}
-		if err := ensureSelfIgnore(dir); err != nil {
-			return nil, err
-		}
-		if err := secureDatabaseFile(path); err != nil {
+		if err := prepareDatabaseFile(path); err != nil {
 			return nil, err
 		}
 	}
@@ -80,7 +78,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 
 	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	if err := sqldb.PingContext(pingCtx); err != nil {
+	if err := pingUntilFree(pingCtx, sqldb); err != nil {
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("store: ping sqlite: %w", err)
 	}
@@ -90,31 +88,38 @@ func Open(ctx context.Context, path string) (*DB, error) {
 			return nil, err
 		}
 	}
-	return &DB{sql: sqldb, path: path}, nil
+	return &DB{sql: sqldb}, nil
 }
 
-func secureDatabaseFile(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return fmt.Errorf("store: create database file: %w", err)
+// prepareDatabaseFile creates the state directory and an owner-only database file.
+func prepareDatabaseFile(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("store: create db dir: %w", err)
 	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("store: secure database file: %w", err)
+	if err := ensureSelfIgnore(dir); err != nil {
+		return err
 	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("store: close database file: %w", err)
-	}
-	return nil
+	return secureDatabaseFile(path)
 }
 
-func secureSQLiteFiles(path string) error {
-	for _, candidate := range []string{path, path + "-wal", path + "-shm"} {
-		if err := os.Chmod(candidate, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("store: secure %s: %w", candidate, err)
+// pingUntilFree connects, retrying while the database is locked. SQLite does not
+// apply the busy timeout to the switch to WAL mode, so parallel hooks that open a
+// new database would otherwise fail at once and lose their capture.
+func pingUntilFree(ctx context.Context, db *sql.DB) error {
+	const sqliteBusy = 5
+	for {
+		err := db.PingContext(ctx)
+		var sqliteErr *sqlite.Error
+		if err == nil || !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqliteBusy {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(busyRetryDelay):
 		}
 	}
-	return nil
 }
 
 // ensureSelfIgnore writes a `*`-only .gitignore into a freshly ensured .acm
@@ -152,14 +157,28 @@ func dsnFor(path string) string {
 		// connection for the lifetime of the handle.
 		return "file::memory:?cache=shared&" + pragmas
 	}
-	return "file:" + path + "?" + pragmas
+	return fileURI(path, runtime.GOOS == "windows") + "?" + pragmas
+}
+
+// fileURI converts a filename to a SQLite URI filename. SQLite ends the name at
+// "?" or "#" and decodes %HH, so an unescaped path can name another file. See
+// https://www.sqlite.org/uri.html section 3.1 for the Windows drive rule.
+func fileURI(path string, windows bool) string {
+	if windows {
+		path = strings.ReplaceAll(path, `\`, "/")
+		if len(path) >= 3 && path[1] == ':' && path[2] == '/' {
+			path = "/" + path
+		}
+	}
+	prefix := "file:"
+	if strings.HasPrefix(path, "/") {
+		prefix = "file://"
+	}
+	return prefix + (&url.URL{Path: path}).EscapedPath()
 }
 
 // SQL returns the underlying pool for query execution by sibling files.
 func (d *DB) SQL() *sql.DB { return d.sql }
-
-// Path returns the database path Open was called with.
-func (d *DB) Path() string { return d.path }
 
 // Close releases the pool.
 func (d *DB) Close() error {

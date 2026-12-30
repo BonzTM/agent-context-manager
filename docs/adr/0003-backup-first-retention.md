@@ -1,6 +1,6 @@
 # 3. Retention is explicit, backup-first, and expansion-gated
 
-- Status: Accepted
+- Status: Accepted; decision 4 is superseded by [ADR 10](0010-inactivity-based-retention.md)
 - Date: 2026-07-09
 
 ## Context

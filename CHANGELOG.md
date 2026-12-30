@@ -7,6 +7,145 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-29
+
+Secret redaction inside escaped JSON, one database per repository, recovery after a
+host compaction, quieter automatic recall, and single-copy storage.
+
+See [docs/release-notes/RELEASE_NOTES_1.5.0.md](docs/release-notes/RELEASE_NOTES_1.5.0.md) for the release notes.
+
+Existing installations: follow [Upgrade from acm 1.4 or earlier](docs/upgrading.md).
+
+### Breaking
+
+- **Storage.** After `acm storage upgrade` has switched a database, acm 1.4 and
+  earlier cannot capture into it or search it. The end-of-turn hooks of Claude Code,
+  Codex and Antigravity advance this upgrade too, so a small database can switch
+  without the command. Update every installed copy of acm first.
+- **Prune.** `acm prune --apply` deletes unpinned conversations that were inactive
+  for `--older-than`, also when a summary was never expanded. Recent use, such as
+  `acm expand`, keeps a conversation. `--require-expanded` keeps also every
+  conversation with a never-expanded summary, as in 1.4.
+- **Database location.** All linked worktrees of a git repository use the database
+  of the main checkout. `acm` no longer looks above a repository, and outside git it
+  does not use `~/.acm/` for a directory below `$HOME`. A hook uses the directory in
+  its payload before `CLAUDE_PROJECT_DIR`. Run `acm rehome` to move conversations
+  that earlier versions stored elsewhere.
+- **Hook exit status.** `acm hook` exits 0 when it cannot read a payload or reach the
+  database. A script that relied on a failure status must read `acm doctor`.
+- **Policy files.** `.acm-policy.toml` files of the session directory and of every
+  parent up to `$HOME` now apply together. The most restrictive combination wins.
+
+### Added
+
+- `acm scrub` finds and removes secrets that are already stored. It is a dry run
+  without `--apply` and prints counts, never values. It covers messages, summaries,
+  titles, search indexes and offloaded files, and erases the old bytes from the
+  database and its write-ahead log. You can repeat an interrupted run. It refuses to
+  run after a recent capture unless you pass `--allow-active`, and fails when other
+  processes keep storing messages. It never changes a file that acm did not write.
+- `acm rehome` moves conversations into the database of their own project. It repairs
+  databases that pooled several projects or were stranded in worktrees, infers the
+  project of a deleted directory, and accepts `--map` for the rest. It is a dry run
+  without `--apply`, and verifies each copy before it removes the source. It warns
+  that the source file holds the moved text until a scrub or a VACUUM.
+- `acm storage upgrade` stores message text once instead of three times. It works in
+  short steps, continues after an interruption, and returns the space to the disk
+  with `--reclaim`.
+- `acm compact --upgrade` regenerates existing summaries from their original
+  messages. Summary IDs and links stay valid. `--max-upgrades` limits one run.
+  Without a model, it replaces only old summaries that acm provably made itself, and
+  reports how many it skips.
+- Recovery after a host compaction for Claude Code, Codex and OpenCode. The agent
+  receives one short block with its latest request, its own recent statements and
+  its last tool calls, all verbatim. Claude Code and OpenCode also receive notes for
+  their own summary. Antigravity has no compaction event.
+- New hooks: `PostToolUseFailure` (Claude Code), and `SubagentStop`, `PreCompact`,
+  `PostCompact` and `SessionStart` (Claude Code, Codex). Run
+  `acm init <agent> --global` again to add them, and trust them in Codex with
+  `/hooks`.
+- User messages carry an origin: `human`, `automation` or `unknown`. Scheduled tasks
+  and background reports are named `automation` in summaries, recall, `acm grep` and
+  `acm describe`.
+- Messages of a subagent carry its ID on Claude Code and Codex.
+- `acm backfill` reads Claude Code and Antigravity transcripts in addition to Codex.
+  `--agent` selects one host.
+- `acm doctor` reports missing hooks of Claude Code, an outdated OpenCode plugin,
+  Codex hooks without a trust record, hooks that failed in the last 7 days,
+  misplaced databases, and the state of the storage upgrade.
+- Release archives have a signed build provenance and an SBOM. See
+  [Verify a release](SECURITY.md#verify-a-release).
+
+### Changed
+
+- Automatic recall injects at most 3 relevant statements (1,500 characters), never
+  live or repeated ones, and no tool output.
+- `--recall` defaults to 3; higher values count as 3.
+- Wrong usage exits 2. `acm hook` never does, because hosts treat that status as a
+  block.
+- `acm ingest` rejects duplicate members, warns about unknown ones, matches member
+  names by exact case and reads at most 64 MiB.
+- `acm hook` reads at most 64 MiB. A larger payload is a recorded hook failure.
+- `acm map` does not resume a state file with unknown or duplicate members.
+- Turns are stored in the order in which they happened. Claude Code, Codex and
+  Antigravity transcripts are read incrementally at every prompt, tool and stop
+  hook, so assistant text precedes the tool call that follows it. One hook reads for
+  at most about 3 seconds, and the next hooks continue a long transcript.
+- The offline summarizer selects verbatim statements, labels who said them, and
+  keeps user rules and open questions first. A prohibition keeps its list, and an
+  answer keeps its question. Condensed summaries are built from the
+  original messages and not from other summaries.
+- A summary records what produced it. `acm compact` reports how often a model
+  summary fell back to the offline summarizer, and why. After three failures in a row
+  it stops calling the model and finishes offline.
+- Nested `claude` and `codex` calls run without your hooks, your configuration or a
+  saved session. Prompts go to standard input and not into the process list.
+- A Claude Code session with a window below 200,000 tokens is compacted earlier.
+- `acm grep` ranks conversation and tool output in separate indexes and merges the
+  results.
+- Schema migrations 7 to 10. They do not read the history, so the first start after
+  the update stays short on a large database.
+- Building from source requires Go 1.27.5. Dependencies: `github.com/pressly/goose/v3`
+  3.30.2, `modernc.org/sqlite` 1.62.0 and `github.com/klauspost/compress` 1.21.0.
+
+### Fixed
+
+- `acm init --global` keeps the order, numbers and layout of your settings, and
+  refuses ambiguous files.
+- A project path that contains `#`, `?` or `%` opened a different file. `acm rehome`
+  in that project moves the conversations back.
+- `acm` opens existing databases on Windows, and `acm doctor` no longer reports file
+  modes there.
+- Parallel hooks that open a new or not yet migrated database no longer fail.
+- OpenCode sessions without a summary receive their context plan. In 1.4.0 the plugin
+  rejected the plan, so such a session got no automatic recall.
+- The summary that OpenCode shows to its model as a user message is no longer stored as
+  a prompt. Copies that 1.4.0 stored are not recalled.
+- A damaged context window, which lists a message twice or lists one that a summary
+  covers, repairs itself in the next compaction pass.
+- `acm prune` deletes only offloaded files that acm wrote. It reports other recorded
+  files as `kept_files`.
+- A message that arrives while its span is summarized stays visible in the window.
+- A failing hook no longer shows an error in the host.
+
+### Security
+
+- Redaction works inside escaped and nested JSON. Earlier versions stored a secret in
+  a tool call such as `{\"password\": \"...\"}` unredacted. **Run `acm scrub` on
+  existing databases, and rotate every credential that was stored.**
+- Redaction covers the token formats of about 50 more products, passwords in URLs,
+  `Authorization` and cookie headers, credentials in command arguments, YAML blocks,
+  kubeconfig keys, Kubernetes Secrets, and `.netrc` and `.pgpass` entries. See
+  [Security and privacy](docs/security-and-privacy.md#project-policy).
+- Conversation titles, tool names, and session and event IDs are redacted.
+- A message with many secrets is redacted and stored. Earlier versions rejected the
+  complete capture.
+- The release workflow publishes archives only after the full gate passes for the
+  tagged commit. All CI actions are pinned by commit.
+- Release archives are reproducible from the commit, and a published asset is never
+  replaced.
+- CI replays OpenCode events through the plugin with Bun, and fails without it.
+
 ## [1.4.0] - 2026-12-20
 
 Antigravity release: adds first-class Google Antigravity support across hook
@@ -309,7 +448,8 @@ budget, and recoverable on demand through the agent's own shell tool.
 
 See [docs/release-notes/RELEASE_NOTES_1.0.0.md](docs/release-notes/RELEASE_NOTES_1.0.0.md) for the full release notes.
 
-[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/BonzTM/agent-context-manager/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.5.0
 [1.4.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.4.0
 [1.3.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.3.0
 [1.2.0]: https://github.com/BonzTM/agent-context-manager/releases/tag/v1.2.0

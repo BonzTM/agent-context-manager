@@ -1,10 +1,6 @@
-# golangci-lint configuration. Targets golangci-lint v2.12.x (schema version "2").
-# Pinned as a module tool: see go.mod tool directives and the Makefile `lint` target.
-#   go get -tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
-# Run with: make lint   (which calls `go tool golangci-lint run`)
-#
-# Policy and the rationale for every enabled linter live in golang/quality/linting.md.
-# Replace the org/project placeholders below with the real module path before committing.
+# golangci-lint configuration, schema version 2.
+# Policy and the reason for each linter: https://github.com/BonzTM/coding-handbook/blob/main/golang/quality/linting.md
+# The depguard rules hold the package map of this repository (AGENTS.md, ADR 0005).
 version: "2"
 
 linters:
@@ -14,6 +10,7 @@ linters:
   default: standard
   enable:
     - bodyclose      # HTTP/SQL response bodies are closed (leak + connection-reuse bug)
+    - depguard       # import boundaries of the package map
     - copyloopvar    # loop-variable capture bugs (replaces exportloopref)
     - errorlint      # %w wrapping and errors.Is/As usage, not == comparisons
     - exhaustive     # switches over enum-style constants cover every value
@@ -47,6 +44,168 @@ linters:
     - wastedassign   # assignments whose value is never read
 
   settings:
+    depguard:
+      # One rule for each package of the map in AGENTS.md. The longest match
+      # wins, so `allow` opens single packages below the denied `internal`.
+      # `$` ends an exact name. `make boundary-check` proves every rule.
+      rules:
+        core:
+          list-mode: strict
+          files: ["**/internal/core/**", "!$test"]
+          # $gostd lists exact names, so a deny entry needs the same form to win.
+          allow: [$gostd]
+          deny:
+            - {pkg: net/http$, desc: "core must not know a transport"}
+            - {pkg: database/sql$, desc: "core must not know the storage"}
+            - {pkg: database/sql/driver$, desc: "core must not know the storage"}
+        cmd:
+          list-mode: lax
+          files: ["**/cmd/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/cli
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "main starts internal/cli and nothing else"}
+        agentmap:
+          list-mode: lax
+          files: ["**/internal/agentmap/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/agentmap$
+            - github.com/bonztm/agent-context-manager/internal/summarize$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "agentmap drives a host model through summarize only"}
+        agents:
+          list-mode: lax
+          files: ["**/internal/agents/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/agents$
+            - github.com/bonztm/agent-context-manager/internal/core$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "an agent adapter translates host payloads for core"}
+        buildinfo:
+          list-mode: lax
+          files: ["**/internal/buildinfo/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/buildinfo$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "buildinfo is a leaf"}
+        config:
+          list-mode: lax
+          files: ["**/internal/config/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/config$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "config is a leaf"}
+        engine:
+          list-mode: lax
+          files: ["**/internal/engine/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/core$
+            - github.com/bonztm/agent-context-manager/internal/engine$
+            - github.com/bonztm/agent-context-manager/internal/explore$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "the engine reaches storage and models through core interfaces"}
+        explore:
+          list-mode: lax
+          files: ["**/internal/explore/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/explore$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "explore is a leaf"}
+        install:
+          list-mode: lax
+          files: ["**/internal/install/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/agents$
+            - github.com/bonztm/agent-context-manager/internal/core$
+            - github.com/bonztm/agent-context-manager/internal/install$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "install writes host configuration and knows no storage"}
+        llmmap:
+          list-mode: lax
+          files: ["**/internal/llmmap/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/llmmap$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "llmmap receives its worker from the caller"}
+        opencode:
+          list-mode: lax
+          files: ["**/internal/opencode/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/core$
+            - github.com/bonztm/agent-context-manager/internal/engine$
+            - github.com/bonztm/agent-context-manager/internal/opencode$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "the OpenCode adapter uses the engine, not storage"}
+        privacy:
+          list-mode: lax
+          files: ["**/internal/privacy/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/core$
+            - github.com/bonztm/agent-context-manager/internal/privacy$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "privacy filters core input and knows no adapter"}
+        recalleval:
+          list-mode: lax
+          files: ["**/internal/recalleval/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/recalleval$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "the scoring is pure; its tests run acm as a process"}
+        store:
+          list-mode: lax
+          files: ["**/internal/store/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/core$
+            - github.com/bonztm/agent-context-manager/internal/store$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "storage must not know an adapter"}
+        summarize:
+          list-mode: lax
+          files: ["**/internal/summarize/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/core$
+            - github.com/bonztm/agent-context-manager/internal/summarize$
+            - github.com/bonztm/agent-context-manager/internal/tokens$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "a summarizer implements core.Summarizer and estimates tokens"}
+        testutil:
+          list-mode: lax
+          files: ["**/internal/testutil/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/testutil$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "testutil is a leaf"}
+        tokens:
+          list-mode: lax
+          files: ["**/internal/tokens/**", "!$test"]
+          allow:
+            - github.com/bonztm/agent-context-manager/internal/tokens$
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal, desc: "tokens is a leaf"}
+        # cli is the composition root: it may import every package except these.
+        test-helpers:
+          list-mode: lax
+          files: ["$all", "!$test"]
+          deny:
+            - {pkg: github.com/bonztm/agent-context-manager/internal/testutil, desc: "testutil is for tests only"}
+            - {pkg: github.com/bonztm/agent-context-manager/internal/recalleval, desc: "recalleval measures acm and is no part of it"}
+        # The database has one home. Tests may use it to look at the result.
+        database:
+          list-mode: lax
+          files: ["$all", "!**/internal/store/**", "!$test"]
+          deny:
+            - {pkg: database/sql, desc: "only internal/store talks to the database"}
+            - {pkg: modernc.org/sqlite, desc: "only internal/store imports the driver"}
+            - {pkg: github.com/pressly/goose, desc: "only internal/store runs migrations"}
+        # acm opens no network connection (SECURITY.md).
+        network:
+          list-mode: lax
+          files: ["$all", "!$test"]
+          deny:
+            - {pkg: net$, desc: "acm opens no network connection"}
+            - {pkg: net/http, desc: "acm opens no network connection"}
+            - {pkg: net/rpc, desc: "acm opens no network connection"}
+            - {pkg: net/smtp, desc: "acm opens no network connection"}
     errcheck:
       # An ignored error is a decision; force it to be explicit.
       check-type-assertions: true
@@ -111,13 +270,14 @@ formatters:
     - gci       # deterministic, grouped import ordering
   settings:
     gofumpt:
-      module-path: github.com/bonztm/agent-context-manager
-      extra-rules: true
+      extra:
+        group-params: true
+        clothe-returns: true
     gci:
       sections:
         - standard
         - default
-        - prefix(github.com/bonztm/agent-context-manager)
+        - localmodule
       custom-order: true
   exclusions:
     generated: strict

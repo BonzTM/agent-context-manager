@@ -3,10 +3,12 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/bonztm/agent-context-manager/internal/agents"
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
@@ -16,14 +18,16 @@ type grepResult struct {
 	Summaries []core.SummaryHit `json:"summaries"`
 }
 
+type grepOptions struct {
+	conversation string
+	limit        int
+	substr       bool
+	noSummaries  bool
+	asJSON       bool
+}
+
 func newGrepCmd(a *app) *cobra.Command {
-	var (
-		conversation string
-		limit        int
-		substr       bool
-		noSummaries  bool
-		asJSON       bool
-	)
+	options := &grepOptions{}
 	cmd := &cobra.Command{
 		Use:     "grep <query>",
 		GroupID: groupRetrieval,
@@ -40,62 +44,60 @@ func newGrepCmd(a *app) *cobra.Command {
   acm grep auth --conversation conv_1a2b3c --json`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := core.SearchFTS
-			if substr {
-				mode = core.SearchSubstr
-			}
-			q := core.SearchQuery{
-				Text:           strings.Join(args, " "),
-				Mode:           mode,
-				ConversationID: conversation,
-				Limit:          limit,
-			}
-
-			ctx := cmd.Context()
-			sq, db, err := a.newStore(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = db.Close() }()
-
-			hits, err := sq.SearchMessages(ctx, q)
-			if err != nil {
-				return err
-			}
-			var sumHits []core.SummaryHit
-			if !noSummaries {
-				sumHits, err = sq.SearchSummaries(ctx, q)
-				if err != nil {
-					return err
-				}
-			}
-
-			out := cmd.OutOrStdout()
-			if asJSON {
-				return json.NewEncoder(out).Encode(grepResult{Messages: hits, Summaries: sumHits})
-			}
-			if len(hits) == 0 && len(sumHits) == 0 {
-				fmt.Fprintln(out, "no matches")
-				return nil
-			}
-			for _, h := range hits {
-				snippet := strings.ReplaceAll(h.Snippet, "\n", " ")
-				fmt.Fprintf(out, "%s  [%s seq=%d %s]  %s\n",
-					h.Message.ID, h.Message.ConversationID, h.Message.Seq, h.Message.Role, snippet)
-			}
-			for _, h := range sumHits {
-				snippet := strings.ReplaceAll(h.Snippet, "\n", " ")
-				fmt.Fprintf(out, "%s  [%s depth=%d covers seq %d-%d]  %s\n",
-					h.Summary.ID, h.Summary.ConversationID, h.Summary.Depth,
-					h.Summary.EarliestSeq, h.Summary.LatestSeq, snippet)
-			}
-			return nil
+			return options.run(cmd, a, joinArgs(args))
 		},
 	}
-	cmd.Flags().StringVar(&conversation, "conversation", "", "limit search to a conversation ID")
-	cmd.Flags().IntVar(&limit, "limit", 20, "maximum number of hits per kind")
-	cmd.Flags().BoolVar(&substr, "substr", false, "literal case-insensitive substring search instead of FTS")
-	cmd.Flags().BoolVar(&noSummaries, "no-summaries", false, "search messages only, skip the summary DAG")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "emit hits as JSON")
+	cmd.Flags().StringVar(&options.conversation, "conversation", "", "limit search to a conversation ID")
+	cmd.Flags().IntVar(&options.limit, "limit", 20, "maximum number of hits per kind")
+	cmd.Flags().BoolVar(&options.substr, "substr", false, "literal case-insensitive substring search instead of FTS")
+	cmd.Flags().BoolVar(&options.noSummaries, "no-summaries", false, "search messages only, skip the summary DAG")
+	cmd.Flags().BoolVar(&options.asJSON, "json", false, "emit hits as JSON")
 	return cmd
+}
+
+func (options *grepOptions) run(cmd *cobra.Command, a *app, text string) error {
+	ctx := cmd.Context()
+	sq, db, err := a.newStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	query := core.SearchQuery{
+		Text: text, Mode: core.SearchFTS,
+		ConversationID: options.conversation, Limit: options.limit,
+	}
+	if options.substr {
+		query.Mode = core.SearchSubstr
+	}
+	var result grepResult
+	if result.Messages, err = sq.SearchMessages(ctx, query); err != nil {
+		return err
+	}
+	if !options.noSummaries {
+		if result.Summaries, err = sq.SearchSummaries(ctx, query); err != nil {
+			return err
+		}
+	}
+	if options.asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}
+	printGrepResult(cmd.OutOrStdout(), result)
+	return nil
+}
+
+func printGrepResult(out io.Writer, result grepResult) {
+	if len(result.Messages) == 0 && len(result.Summaries) == 0 {
+		fmt.Fprintln(out, "no matches")
+		return
+	}
+	for _, h := range result.Messages {
+		fmt.Fprintf(out, "%s  [%s seq=%d %s]  %s\n",
+			h.Message.ID, h.Message.ConversationID, h.Message.Seq, agents.Speaker(h.Message), strings.ReplaceAll(h.Snippet, "\n", " "))
+	}
+	for _, h := range result.Summaries {
+		fmt.Fprintf(out, "%s  [%s depth=%d covers seq %d-%d]  %s\n",
+			h.Summary.ID, h.Summary.ConversationID, h.Summary.Depth,
+			h.Summary.EarliestSeq, h.Summary.LatestSeq, strings.ReplaceAll(h.Snippet, "\n", " "))
+	}
 }

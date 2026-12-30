@@ -91,6 +91,9 @@ func (options *mapOptions) run(cmd *cobra.Command) error {
 		return err
 	}
 	result, err := mapper.Run(cmd.Context(), options.input, options.output)
+	if _, wrong := errors.AsType[llmmap.SettingsError](err); wrong {
+		return usageError{err}
+	}
 	if err != nil {
 		return err
 	}
@@ -101,7 +104,7 @@ func (options *mapOptions) run(cmd *cobra.Command) error {
 
 func (options *mapOptions) mapper() (*llmmap.Mapper, error) {
 	if options.input == "" || options.output == "" {
-		return nil, errors.New("map: --input and --output are required")
+		return nil, usagef("map: --input and --output are required")
 	}
 	schemaValidator, schemaHash, schemaPath, err := loadMapSchema(options.schemaPath)
 	if err != nil {
@@ -146,7 +149,7 @@ func (options *mapOptions) buildProcessor(schemaPath string) (llmmap.Processor, 
 		MaxTools: options.maxTools, MaxTurns: options.maxTurns, Timeout: options.itemTimeout,
 	}
 	if err := request.Validate(); err != nil {
-		return nil, err
+		return nil, usageError{err}
 	}
 	return func(ctx context.Context, item json.RawMessage, _ int, feedback string) (json.RawMessage, error) {
 		attemptRequest := request
@@ -208,28 +211,20 @@ func buildProcessor(name, prompt string) (llmmap.Processor, error) {
 			return item, nil
 		}, nil
 	case "claude":
-		return execProcessor([]string{"claude", "-p", "--model", "haiku", "--output-format", "text"}, true, prompt), nil
+		return execProcessor(summarize.ClaudeCommand(), prompt), nil
 	case "codex":
-		return execProcessor([]string{"codex", "exec", "-c", "model=gpt-5.4-mini"}, false, prompt), nil
+		return execProcessor(summarize.CodexCommand(), prompt), nil
 	default:
-		return nil, fmt.Errorf("unknown processor %q (want passthrough|claude|codex|claude-agent|codex-agent)", name)
+		return nil, usagef("unknown processor %q (want passthrough|claude|codex|claude-agent|codex-agent)", name)
 	}
 }
 
 // execProcessor reuses a host agent's model to process each item in headless
 // mode, prepending the instruction prompt to the item JSON. On retries the
 // previous attempt's error is fed back so the model can correct its output.
-func execProcessor(argv []string, promptOnStdin bool, prompt string) llmmap.Processor {
+func execProcessor(argv []string, prompt string) llmmap.Processor {
 	return func(ctx context.Context, item json.RawMessage, _ int, feedback string) (json.RawMessage, error) {
-		full := itemPrompt(prompt, item, feedback, false)
-		runArgv := argv
-		stdin := ""
-		if promptOnStdin {
-			stdin = full
-		} else {
-			runArgv = append(append([]string{}, argv...), full)
-		}
-		out, err := summarize.ExecRunner(ctx, runArgv, stdin)
+		out, err := summarize.ExecRunner(ctx, argv, itemPrompt(prompt, item, feedback, false))
 		if err != nil {
 			return nil, err
 		}

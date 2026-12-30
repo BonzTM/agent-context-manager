@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/bonztm/agent-context-manager/internal/core"
 )
@@ -29,7 +27,12 @@ func NewSQLite(d *DB, clock core.Clock) *SQLite {
 }
 
 const (
-	messageColumns      = "id, conversation_id, seq, role, content, token_count, tool_name, external_id, identity_hash, raw, created_at"
+	// messageRowColumns are the columns of the messages table itself.
+	messageRowColumns = "id, conversation_id, seq, role, content, token_count, tool_name, external_id, identity_hash, raw, created_at"
+	// messageColumns is what scanMessage reads. A query selects them from messages m
+	// with joinMeta.
+	messageColumns = "m.id, m.conversation_id, m.seq, m.role, m.content, m.token_count, m.tool_name, m.external_id, m.identity_hash, m.raw, m.created_at, " +
+		metaOrigin + ", " + metaAgentID + ", " + metaTurnID + ", " + metaEventAt
 	conversationColumns = "id, agent, session_id, title, created_at, updated_at"
 )
 
@@ -148,80 +151,20 @@ func scanRoleCounts(rows *sql.Rows) ([]core.ConversationRoleCounts, error) {
 	return results, nil
 }
 
-// AppendMessage appends a message inside a transaction (message row + FTS row +
-// conversation touch). It is idempotent: a message whose deterministic ID
-// already exists is returned with created=false and nothing is written.
-func (s *SQLite) AppendMessage(ctx context.Context, in core.MessageInput) (msgOut core.Message, created bool, err error) {
-	idHash := core.IdentityHash(in.ExternalID, string(in.Role), in.Content, in.Raw)
-	msgID := core.DeriveMessageID(in.ConversationID, idHash)
-
-	tx, err := s.db.BeginTx(ctx, nil)
+// AppendMessage appends one message. It is idempotent: a message that is already
+// stored is returned with created=false and is not written again.
+func (s *SQLite) AppendMessage(ctx context.Context, in core.MessageInput) (core.Message, bool, error) {
+	outcomes, err := s.AppendBatch(ctx, core.BatchInput{ConversationID: in.ConversationID, Messages: []core.MessageInput{in}})
 	if err != nil {
-		return core.Message{}, false, fmt.Errorf("store: begin tx: %w", err)
+		return core.Message{}, false, err
 	}
-	defer rollbackOnErr(tx, &err)
-
-	// Idempotency: return the existing row untouched if we have already stored it.
-	existing, err := scanMessage(tx.QueryRowContext(ctx,
-		"SELECT "+messageColumns+" FROM messages WHERE id = ?", msgID))
-	switch {
-	case err == nil:
-		if cErr := tx.Commit(); cErr != nil {
-			return core.Message{}, false, fmt.Errorf("store: commit: %w", cErr)
-		}
-		return existing, false, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return core.Message{}, false, fmt.Errorf("store: probe message: %w", err)
-	}
-
-	var seq int64
-	if sErr := tx.QueryRowContext(ctx,
-		"SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?",
-		in.ConversationID).Scan(&seq); sErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: next seq: %w", sErr)
-	}
-
-	now := s.clock.Now().UTC()
-	msg := core.Message{
-		ID:             msgID,
-		ConversationID: in.ConversationID,
-		Seq:            seq,
-		Role:           in.Role,
-		Content:        in.Content,
-		TokenCount:     in.TokenCount,
-		ToolName:       in.ToolName,
-		ExternalID:     in.ExternalID,
-		IdentityHash:   idHash,
-		Raw:            in.Raw,
-		CreatedAt:      now,
-	}
-
-	if _, iErr := tx.ExecContext(ctx,
-		"INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		msg.ID, msg.ConversationID, msg.Seq, string(msg.Role), msg.Content, msg.TokenCount,
-		msg.ToolName, msg.ExternalID, msg.IdentityHash, msg.Raw, fmtTime(now)); iErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: insert message: %w", iErr)
-	}
-	if _, fErr := tx.ExecContext(ctx,
-		"INSERT INTO messages_fts (content, message_id, conversation_id, role) VALUES (?, ?, ?, ?)",
-		msg.Content, msg.ID, msg.ConversationID, string(msg.Role)); fErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: index message: %w", fErr)
-	}
-	if _, uErr := tx.ExecContext(ctx,
-		"UPDATE conversations SET updated_at = ? WHERE id = ?", fmtTime(now), in.ConversationID); uErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: touch conversation: %w", uErr)
-	}
-
-	if cErr := tx.Commit(); cErr != nil {
-		return core.Message{}, false, fmt.Errorf("store: commit: %w", cErr)
-	}
-	return msg, true, nil
+	return outcomes[0].Message, outcomes[0].Created, nil
 }
 
 // GetMessage loads a message by ID.
 func (s *SQLite) GetMessage(ctx context.Context, id string) (core.Message, error) {
 	msg, err := scanMessage(s.db.QueryRowContext(ctx,
-		"SELECT "+messageColumns+" FROM messages WHERE id = ?", id))
+		selectMessages+" WHERE m.id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Message{}, core.ErrNotFound
 	}
@@ -233,7 +176,7 @@ func (s *SQLite) GetMessage(ctx context.Context, id string) (core.Message, error
 
 // ListMessages returns messages with seq > afterSeq, ordered by seq.
 func (s *SQLite) ListMessages(ctx context.Context, conversationID string, afterSeq int64, limit int) ([]core.Message, error) {
-	q := "SELECT " + messageColumns + " FROM messages WHERE conversation_id = ? AND seq > ? ORDER BY seq ASC"
+	q := selectMessages + " WHERE m.conversation_id = ? AND m.seq > ? ORDER BY m.seq ASC"
 	args := []any{conversationID, afterSeq}
 	if limit > 0 {
 		q += " LIMIT ?"
@@ -294,99 +237,6 @@ WHERE conversation_id = ? AND role <> 'tool' ORDER BY seq DESC LIMIT ?`
 	return ids, nil
 }
 
-// SearchMessages runs an FTS MATCH (default) or a case-insensitive substring
-// scan (SearchSubstr) and returns ranked hits.
-func (s *SQLite) SearchMessages(ctx context.Context, q core.SearchQuery) ([]core.SearchHit, error) {
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if q.Mode == core.SearchSubstr {
-		return s.searchSubstr(ctx, q, limit)
-	}
-	return s.searchFTS(ctx, q, limit)
-}
-
-func (s *SQLite) searchFTS(ctx context.Context, q core.SearchQuery, limit int) ([]core.SearchHit, error) {
-	expr := ftsMatchExpr(q.Text, q.Any)
-	if expr == "" {
-		return nil, nil
-	}
-	query := `
-SELECT m.id, m.conversation_id, m.seq, m.role, m.content, m.token_count, m.tool_name,
-       m.external_id, m.identity_hash, m.raw, m.created_at,
-       snippet(messages_fts, 0, '[', ']', '…', 12) AS snip,
-       bm25(messages_fts) AS score
-FROM messages_fts
-JOIN messages m ON m.id = messages_fts.message_id
-WHERE messages_fts MATCH ?`
-	args := []any{expr}
-	if q.ConversationID != "" {
-		query += " AND m.conversation_id = ?"
-		args = append(args, q.ConversationID)
-	}
-	query += " ORDER BY score ASC LIMIT ?"
-	args = append(args, limit)
-	return s.queryHits(ctx, query, args, true)
-}
-
-func (s *SQLite) searchSubstr(ctx context.Context, q core.SearchQuery, limit int) ([]core.SearchHit, error) {
-	if q.Text == "" {
-		return nil, nil
-	}
-	query := `
-SELECT m.id, m.conversation_id, m.seq, m.role, m.content, m.token_count, m.tool_name,
-       m.external_id, m.identity_hash, m.raw, m.created_at,
-       '' AS snip, 0.0 AS score
-FROM messages m
-WHERE instr(lower(m.content), lower(?)) > 0`
-	args := []any{q.Text}
-	if q.ConversationID != "" {
-		query += " AND m.conversation_id = ?"
-		args = append(args, q.ConversationID)
-	}
-	query += " ORDER BY m.conversation_id, m.seq LIMIT ?"
-	args = append(args, limit)
-	return s.queryHits(ctx, query, args, false)
-}
-
-func (s *SQLite) queryHits(ctx context.Context, query string, args []any, withSnippet bool) ([]core.SearchHit, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: search: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []core.SearchHit
-	for rows.Next() {
-		var (
-			m         core.Message
-			role      string
-			createdAt string
-			snip      string
-			score     float64
-		)
-		if sErr := rows.Scan(&m.ID, &m.ConversationID, &m.Seq, &role, &m.Content, &m.TokenCount,
-			&m.ToolName, &m.ExternalID, &m.IdentityHash, &m.Raw, &createdAt, &snip, &score); sErr != nil {
-			return nil, fmt.Errorf("store: scan hit: %w", sErr)
-		}
-		m.Role = core.Role(role)
-		t, tErr := parseTime(createdAt)
-		if tErr != nil {
-			return nil, tErr
-		}
-		m.CreatedAt = t
-		if !withSnippet || snip == "" {
-			snip = truncate(m.Content, 200)
-		}
-		out = append(out, core.SearchHit{Message: m, Snippet: snip, Score: score})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate hits: %w", err)
-	}
-	return out, nil
-}
-
 // Stats reports aggregate counts.
 func (s *SQLite) Stats(ctx context.Context) (core.Stats, error) {
 	var st core.Stats
@@ -400,22 +250,26 @@ func (s *SQLite) Stats(ctx context.Context) (core.Stats, error) {
 	return st, nil
 }
 
-func scanMessage(sc rowScanner) (core.Message, error) {
-	var (
-		m         core.Message
-		role      string
-		createdAt string
-	)
-	if err := sc.Scan(&m.ID, &m.ConversationID, &m.Seq, &role, &m.Content, &m.TokenCount,
-		&m.ToolName, &m.ExternalID, &m.IdentityHash, &m.Raw, &createdAt); err != nil {
+// scanMessage reads messageColumns, then any extra columns the query selected.
+func scanMessage(sc rowScanner, extra ...any) (core.Message, error) {
+	var m core.Message
+	var role, createdAt, origin, eventAt string
+	dest := append([]any{
+		&m.ID, &m.ConversationID, &m.Seq, &role, &m.Content, &m.TokenCount,
+		&m.ToolName, &m.ExternalID, &m.IdentityHash, &m.Raw, &createdAt, &origin, &m.AgentID, &m.TurnID, &eventAt,
+	}, extra...)
+	if err := sc.Scan(dest...); err != nil {
 		return core.Message{}, err
 	}
 	m.Role = core.Role(role)
-	t, err := parseTime(createdAt)
-	if err != nil {
+	m.Origin = core.Origin(origin)
+	var err error
+	if m.CreatedAt, err = parseTime(createdAt); err != nil {
 		return core.Message{}, err
 	}
-	m.CreatedAt = t
+	if m.EventAt, err = parseOptionalTime(eventAt); err != nil {
+		return core.Message{}, err
+	}
 	return m, nil
 }
 
@@ -443,36 +297,6 @@ func scanConversation(sc rowScanner) (core.Conversation, error) {
 	return c, nil
 }
 
-// ftsMatchExpr turns free user text into a safe FTS5 MATCH expression: each
-// alphanumeric token is double-quoted (so punctuation can't inject syntax) and
-// the tokens are joined with AND (space) or, when any is true, OR. Returns ""
-// when there is nothing to match.
-func ftsMatchExpr(text string, any bool) string {
-	fields := strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-	if len(fields) == 0 {
-		return ""
-	}
-	quoted := make([]string, 0, len(fields))
-	for _, f := range fields {
-		quoted = append(quoted, `"`+f+`"`)
-	}
-	sep := " "
-	if any {
-		sep = " OR "
-	}
-	return strings.Join(quoted, sep)
-}
-
-func truncate(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
-}
-
 func fmtTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
@@ -483,4 +307,19 @@ func parseTime(s string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("store: parse time %q: %w", s, err)
 	}
 	return t, nil
+}
+
+// fmtOptionalTime and parseOptionalTime map the zero time to an empty column.
+func fmtOptionalTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return fmtTime(t)
+}
+
+func parseOptionalTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	return parseTime(s)
 }

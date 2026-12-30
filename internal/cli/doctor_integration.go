@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -36,6 +37,7 @@ type integrationReport struct {
 	AntigravityRoleGaps []string
 	AntigravityGapCount int
 	Findings            []string
+	Warnings            []string
 }
 
 func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, projectRoot, home string) (integrationReport, error) {
@@ -44,6 +46,15 @@ func checkIntegrations(ctx context.Context, sq *store.SQLite, dbPath, projectRoo
 		return report, err
 	}
 	report.Findings = append(report.Findings, permissionFindings(dbPath)...)
+	claude, err := checkClaudeHooks(projectRoot, home)
+	if err != nil {
+		return report, err
+	}
+	openCode, err := checkOpenCodePlugin(home)
+	if err != nil {
+		return report, err
+	}
+	report.Findings = append(report.Findings, append(claude, openCode...)...)
 	if err := checkCodexConversations(ctx, sq, &report); err != nil {
 		return report, err
 	}
@@ -235,6 +246,9 @@ func checkCodexFiles(home string) (integrationReport, error) {
 	}
 	hookFindings, err := checkCodexHooks(filepath.Join(codexDir, "hooks.json"))
 	report.Findings = append(report.Findings, hookFindings...)
+	if warning := codexTrustWarning(codexDir); warning != "" {
+		report.Warnings = append(report.Warnings, warning)
+	}
 	return report, err
 }
 
@@ -264,33 +278,6 @@ func isACMNotify(command []string) bool {
 		return false
 	}
 	return strings.Join(command[1:], "\x00") == strings.Join(want, "\x00")
-}
-
-func checkCodexHooks(path string) ([]string, error) {
-	content, err := readBoundedConfig(path)
-	if os.IsNotExist(err) {
-		return []string{"Codex hooks.json is missing ACM hooks"}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var config struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if err = json.Unmarshal(content, &config); err != nil {
-		return nil, fmt.Errorf("doctor: parse Codex hooks: %w", err)
-	}
-	var findings []string
-	for _, event := range []string{"UserPromptSubmit", "PostToolUse", "Stop"} {
-		if !hasHookCommand(config.Hooks[event], "acm hook --agent codex --event "+event) {
-			findings = append(findings, "Codex "+event+" ACM hook is missing")
-		}
-	}
-	return findings, nil
 }
 
 func hasHookCommand(entries []struct {
@@ -325,7 +312,12 @@ func readBoundedConfig(path string) ([]byte, error) {
 	return content, nil
 }
 
+// permissionFindings checks owner-only modes. Windows reports synthetic modes
+// and protects the files by inherited ACLs, so there is nothing to compare.
 func permissionFindings(dbPath string) []string {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	var findings []string
 	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
 		info, err := os.Stat(path)

@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bonztm/agent-context-manager/internal/agents"
+	"github.com/bonztm/agent-context-manager/internal/core"
 	"github.com/bonztm/agent-context-manager/internal/store"
 )
 
@@ -64,6 +66,13 @@ func describeMessage(ctx context.Context, out io.Writer, sq *store.SQLite, id st
 	fmt.Fprintf(out, "conversation: %s\n", msg.ConversationID)
 	fmt.Fprintf(out, "seq:          %d\n", msg.Seq)
 	fmt.Fprintf(out, "role:         %s\n", msg.Role)
+	if msg.Role == core.RoleUser {
+		origin := string(msg.Origin)
+		if speaker := agents.Speaker(msg); speaker != string(msg.Role) {
+			origin = speaker
+		}
+		fmt.Fprintf(out, "origin:       %s\n", origin)
+	}
 	fmt.Fprintf(out, "tokens:       %d\n", msg.TokenCount)
 	fmt.Fprintf(out, "created:      %s\n", msg.CreatedAt.Format(time.RFC3339))
 	if msg.ToolName != "" {
@@ -92,6 +101,9 @@ func describeSummary(ctx context.Context, out io.Writer, sq *store.SQLite, id st
 	fmt.Fprintf(out, "tokens:        %d\n", sum.TokenCount)
 	fmt.Fprintf(out, "sources:       %d\n", sum.SourceCount)
 	fmt.Fprintf(out, "covers msgs:   %d (seq %d-%d)\n", sum.DescendantMessageCount, sum.EarliestSeq, sum.LatestSeq)
+	if sum.Summarizer != "" {
+		fmt.Fprintf(out, "summarizer:    %s\n", strings.TrimSpace(sum.Summarizer+" "+sum.Model))
+	}
 	fmt.Fprintf(out, "expand with:   acm expand %s\n", sum.ID)
 	fmt.Fprintln(out, "---")
 	fmt.Fprintln(out, sum.Content)

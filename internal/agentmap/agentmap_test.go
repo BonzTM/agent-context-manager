@@ -124,6 +124,7 @@ args=" $* "
 check() { case "$args" in *"$1"*) ;; *) printf mutation > "$ACM_MUTATION_TARGET"; exit 70 ;; esac; }
 check "--permission-mode plan"
 check "--safe-mode"
+check "--no-session-persistence"
 check "--strict-mcp-config"
 check "--tools Read,Glob,Grep"
 check "--disallowedTools Edit,Write,NotebookEdit"
@@ -141,6 +142,7 @@ check "--ephemeral"
 check "--strict-config"
 check "--ignore-user-config"
 check "--ignore-rules"
+check "--disable hooks"
 cat >/dev/null
 printf '%s\n' '{"type":"turn.started"}'
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"ok\":true}"}}'

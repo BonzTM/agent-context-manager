@@ -28,7 +28,7 @@ type TokenCounter interface {
 }
 
 // Service is acm's application core: it turns ingestion requests into stored,
-// token-counted, deduplicated messages and answers retrieval queries. It holds
+// token-counted, deduplicated messages. It holds
 // no global state and is safe for sequential use per process invocation.
 type Service struct {
 	store   Store
@@ -57,14 +57,26 @@ type IngestMessage struct {
 	ToolName   string
 	ExternalID string
 	Raw        string
+	Origin     Origin    // empty means unknown
+	AgentID    string    // host subagent id, when the message is not the main agent's
+	TurnID     string    // host turn id, when known
+	EventAt    time.Time // host event time, when known
+	CapturedAt time.Time // when the capture process received it; zero means now
+	Slot       SlotKind
+	// FinalSlotID is set on assistant text read from a transcript: the external ID
+	// under which a hook payload stores the same turn's final answer.
+	FinalSlotID string
 }
 
 // IngestRequest captures one or more messages for a single agent session.
 type IngestRequest struct {
-	Agent     Agent
-	SessionID string
-	Title     string
-	Messages  []IngestMessage
+	Agent       Agent
+	SessionID   string
+	Title       string
+	Messages    []IngestMessage
+	OriginHints []OriginHint
+	Cursor      *TranscriptCursor // saved with the messages it produced
+	DryRun      bool              // report what would be stored without storing it
 }
 
 // PolicyDecision reports only counts and exclusion state; it never carries
@@ -73,6 +85,7 @@ type PolicyDecision struct {
 	SessionExcluded  bool
 	MessagesExcluded int
 	MessagesRedacted int
+	MessagesFailed   int // stored with a placeholder, because a detector failed
 }
 
 // MessagePolicy transforms or excludes untrusted capture input before any
@@ -89,11 +102,13 @@ type IngestResult struct {
 	Tokens         int // tokens across newly stored messages
 	Excluded       int
 	Redacted       int
+	Failed         int // stored with a placeholder instead of their text
 }
 
 // Ingest ensures the conversation exists and appends each message, computing
 // token counts and skipping duplicates. It is safe to call repeatedly with
 // overlapping message sets (e.g. transcript re-reads): only new messages land.
+// The messages, origin hints, and cursor of one request commit together.
 func (s *Service) Ingest(ctx context.Context, req IngestRequest) (IngestResult, error) {
 	if !req.Agent.Valid() {
 		return IngestResult{}, fmt.Errorf("ingest: invalid agent %q", req.Agent)
@@ -102,75 +117,145 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (IngestResult, 
 		return IngestResult{}, errors.New("ingest: empty session id")
 	}
 	originalMessages := len(req.Messages)
-	var decision PolicyDecision
-	if s.policy != nil {
-		var err error
-		req, decision, err = s.policy.Apply(req)
-		if err != nil {
-			return IngestResult{}, fmt.Errorf("ingest: apply privacy policy: %w", err)
-		}
+	req, decision, err := s.applyPolicy(req)
+	if err != nil {
+		return IngestResult{}, err
 	}
-	if decision.SessionExcluded || (originalMessages > 0 && len(req.Messages) == 0) {
-		return IngestResult{Excluded: decision.MessagesExcluded, Redacted: decision.MessagesRedacted}, nil
+	res := IngestResult{Excluded: decision.MessagesExcluded, Redacted: decision.MessagesRedacted, Failed: decision.MessagesFailed}
+	if decision.SessionExcluded || (originalMessages > 0 && len(req.Messages) == 0 && req.Cursor == nil) {
+		return res, nil
 	}
+	conversationID, ok, err := s.conversationFor(ctx, req)
+	if err != nil || !ok {
+		return res, err
+	}
+	res.ConversationID = conversationID
 
-	conv, err := s.store.EnsureConversation(ctx, ConversationInput{
-		Agent:     req.Agent,
-		SessionID: req.SessionID,
-		Title:     req.Title,
+	inputs, err := s.messageInputs(conversationID, req.Messages)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	outcomes, err := s.store.AppendBatch(ctx, BatchInput{
+		ConversationID: conversationID, Messages: inputs,
+		OriginHints: req.OriginHints, Cursor: req.Cursor, DryRun: req.DryRun,
 	})
 	if err != nil {
-		return IngestResult{}, fmt.Errorf("ingest: ensure conversation: %w", err)
+		return IngestResult{}, fmt.Errorf("ingest: append messages: %w", err)
 	}
-
-	res := IngestResult{Excluded: decision.MessagesExcluded, Redacted: decision.MessagesRedacted}
-	res.ConversationID = conv.ID
-	for i, m := range req.Messages {
-		if !m.Role.Valid() {
-			return IngestResult{}, fmt.Errorf("ingest: message %d has invalid role %q", i, m.Role)
-		}
-		tokens := s.counter.Count(m.Content)
-		msg, created, aErr := s.store.AppendMessage(ctx, MessageInput{
-			ConversationID: conv.ID,
-			Role:           m.Role,
-			Content:        m.Content,
-			TokenCount:     tokens,
-			ToolName:       m.ToolName,
-			ExternalID:     m.ExternalID,
-			Raw:            m.Raw,
-		})
-		if aErr != nil {
-			return IngestResult{}, fmt.Errorf("ingest: append message %d: %w", i, aErr)
-		}
-		if created {
+	for _, outcome := range outcomes {
+		if outcome.Created {
 			res.Appended++
-			res.Tokens += msg.TokenCount
+			res.Tokens += outcome.Message.TokenCount
 		} else {
 			res.Deduped++
 		}
 	}
 	s.logger.Debug("ingested",
-		"conversation", conv.ID, "agent", req.Agent,
+		"conversation", conversationID, "agent", req.Agent,
 		"appended", res.Appended, "deduped", res.Deduped, "excluded", res.Excluded, "redacted", res.Redacted, "tokens", res.Tokens)
 	return res, nil
 }
 
-// Search returns ranked message hits for the query.
-func (s *Service) Search(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
-	hits, err := s.store.SearchMessages(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("search: %w", err)
+// applyPolicy filters messages and redacts origin hints the same way, so a hint
+// still equals the redacted prompt it describes.
+func (s *Service) applyPolicy(req IngestRequest) (IngestRequest, PolicyDecision, error) {
+	if s.policy == nil {
+		return req, PolicyDecision{}, nil
 	}
-	return hits, nil
+	filtered, decision, err := s.policy.Apply(req)
+	if err != nil && req.Cursor != nil {
+		filtered, decision = s.applyPolicyPerMessage(req)
+	} else if err != nil {
+		return req, decision, fmt.Errorf("ingest: apply privacy policy: %w", err)
+	}
+	filtered.OriginHints = make([]OriginHint, 0, len(req.OriginHints))
+	for _, hint := range req.OriginHints {
+		probe := IngestRequest{Agent: req.Agent, SessionID: req.SessionID, Messages: []IngestMessage{{Role: RoleUser, Content: hint.Content}}}
+		redacted, _, hErr := s.policy.Apply(probe)
+		if hErr != nil || len(redacted.Messages) != 1 {
+			continue // the prompt itself was excluded or unredactable, so there is no row to label
+		}
+		hint.Content = redacted.Messages[0].Content
+		filtered.OriginHints = append(filtered.OriginHints, hint)
+	}
+	return filtered, decision, nil
 }
 
-// DescribeMessage loads a single message by ID for drill-down.
-func (s *Service) DescribeMessage(ctx context.Context, id string) (Message, error) {
-	msg, err := s.store.GetMessage(ctx, id)
-	if err != nil {
-		return Message{}, fmt.Errorf("describe: %w", err)
+// applyPolicyPerMessage drops only the messages the policy cannot process. A
+// transcript is re-read until its cursor moves, so failing the whole request on
+// one such message would block every later message of the session.
+func (s *Service) applyPolicyPerMessage(req IngestRequest) (IngestRequest, PolicyDecision) {
+	filtered := req
+	filtered.Messages = make([]IngestMessage, 0, len(req.Messages))
+	var total PolicyDecision
+	for i, message := range req.Messages {
+		single := req
+		single.Messages = []IngestMessage{message}
+		result, decision, err := s.policy.Apply(single)
+		if err != nil {
+			s.logger.Warn("privacy policy rejected a message; it was not stored", "index", i, "role", message.Role, "error", err)
+			total.MessagesExcluded++
+			continue
+		}
+		total.SessionExcluded = total.SessionExcluded || decision.SessionExcluded
+		total.MessagesExcluded += decision.MessagesExcluded
+		total.MessagesRedacted += decision.MessagesRedacted
+		total.MessagesFailed += decision.MessagesFailed
+		filtered.Messages = append(filtered.Messages, result.Messages...)
 	}
-	return msg, nil
+	return filtered, total
+}
+
+// conversationFor returns the conversation to append to. ok is false when there
+// is nothing to append and no conversation yet: reading a transcript that holds
+// no messages, or a dry run, must not create one.
+func (s *Service) conversationFor(ctx context.Context, req IngestRequest) (id string, ok bool, err error) {
+	if req.DryRun || (req.Cursor != nil && len(req.Messages) == 0) {
+		conv, lErr := s.store.ConversationBySession(ctx, req.Agent, req.SessionID)
+		if errors.Is(lErr, ErrNotFound) {
+			return "", false, nil
+		}
+		if lErr != nil {
+			return "", false, fmt.Errorf("ingest: load conversation: %w", lErr)
+		}
+		return conv.ID, true, nil
+	}
+	conv, err := s.store.EnsureConversation(ctx, ConversationInput{
+		Agent: req.Agent, SessionID: req.SessionID, Title: req.Title,
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("ingest: ensure conversation: %w", err)
+	}
+	return conv.ID, true, nil
+}
+
+func (s *Service) messageInputs(conversationID string, messages []IngestMessage) ([]MessageInput, error) {
+	inputs := make([]MessageInput, 0, len(messages))
+	for i, m := range messages {
+		if !m.Role.Valid() {
+			return nil, fmt.Errorf("ingest: message %d has invalid role %q", i, m.Role)
+		}
+		if m.Origin != "" && !m.Origin.Valid() {
+			return nil, fmt.Errorf("ingest: message %d has invalid origin %q", i, m.Origin)
+		}
+		inputs = append(inputs, MessageInput{
+			ConversationID: conversationID,
+			Role:           m.Role,
+			Content:        m.Content,
+			TokenCount:     s.counter.Count(m.Content),
+			ToolName:       m.ToolName,
+			ExternalID:     m.ExternalID,
+			Raw:            m.Raw,
+			Origin:         m.Origin,
+			AgentID:        m.AgentID,
+			TurnID:         m.TurnID,
+			EventAt:        m.EventAt,
+			CapturedAt:     m.CapturedAt,
+			Slot:           m.Slot,
+			FinalSlotID:    m.FinalSlotID,
+		})
+	}
+	return inputs, nil
 }
 
 // Stats reports aggregate store counts.

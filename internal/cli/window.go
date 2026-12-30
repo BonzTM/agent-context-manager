@@ -55,38 +55,40 @@ func newWindowCmd(a *app) *cobra.Command {
   acm window conv_1a2b3c --breakdown --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			comp, _, db, err := a.newEngine(ctx, engine.DefaultConfig(), nil)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = db.Close() }()
-
-			items, aErr := comp.Assemble(ctx, args[0])
-			if aErr != nil {
-				return aErr
-			}
-
-			out := cmd.OutOrStdout()
-			report := buildWindowBreakdown(items)
-			if asJSON && breakdown {
-				return json.NewEncoder(out).Encode(report)
-			}
-			if asJSON {
-				return json.NewEncoder(out).Encode(items)
-			}
-			if err := printWindowItems(out, items); err != nil {
-				return err
-			}
-			if breakdown {
-				return printWindowBreakdown(out, report)
-			}
-			return printWindowTotal(out, report)
+			return runWindow(cmd, a, args[0], asJSON, breakdown)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the window as JSON")
 	cmd.Flags().BoolVar(&breakdown, "breakdown", false, "report rendered/stored tokens, roles, depths, coverage, and offloads")
 	return cmd
+}
+
+func runWindow(cmd *cobra.Command, a *app, conversationID string, asJSON, breakdown bool) error {
+	ctx, out := cmd.Context(), cmd.OutOrStdout()
+	comp, _, db, err := a.newEngine(ctx, engine.DefaultConfig(), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	items, err := comp.Assemble(ctx, conversationID)
+	if err != nil {
+		return err
+	}
+	report := buildWindowBreakdown(items)
+	if asJSON && breakdown {
+		return json.NewEncoder(out).Encode(report)
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(items)
+	}
+	if err := printWindowItems(out, items); err != nil {
+		return err
+	}
+	if breakdown {
+		return printWindowBreakdown(out, report)
+	}
+	return printWindowTotal(out, report)
 }
 
 func buildWindowBreakdown(items []engine.RenderedItem) windowBreakdown {

@@ -56,8 +56,10 @@ func (s *SQLite) ListPruneCandidates(ctx context.Context, before time.Time, limi
 	const query = `
 SELECT c.id, c.agent, c.session_id, c.title, c.created_at, c.updated_at,
        CASE WHEN p.conversation_id IS NULL THEN 0 ELSE 1 END AS pinned,
+       (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count,
        COUNT(s.id) AS summary_count,
-       COALESCE(SUM(CASE WHEN s.id IS NOT NULL AND e.summary_id IS NULL THEN 1 ELSE 0 END), 0) AS unexpanded
+       COALESCE(SUM(CASE WHEN s.id IS NOT NULL AND e.summary_id IS NULL THEN 1 ELSE 0 END), 0) AS unexpanded,
+       COALESCE(MAX(e.expanded_at), '') AS last_expanded
 FROM conversations c
 LEFT JOIN conversation_pins p ON p.conversation_id = c.id
 LEFT JOIN summaries s ON s.conversation_id = c.id
@@ -78,9 +80,10 @@ func scanPruneCandidates(rows *sql.Rows) ([]core.PruneCandidate, error) {
 	var candidates []core.PruneCandidate
 	for rows.Next() {
 		var candidate core.PruneCandidate
-		var agent, created, updated string
+		var agent, created, updated, expanded string
 		if err := rows.Scan(&candidate.Conversation.ID, &agent, &candidate.Conversation.SessionID, &candidate.Conversation.Title,
-			&created, &updated, &candidate.Pinned, &candidate.SummaryCount, &candidate.UnexpandedSummary); err != nil {
+			&created, &updated, &candidate.Pinned, &candidate.MessageCount, &candidate.SummaryCount,
+			&candidate.UnexpandedSummary, &expanded); err != nil {
 			return nil, fmt.Errorf("store: scan prune candidate: %w", err)
 		}
 		candidate.Conversation.Agent = core.Agent(agent)
@@ -93,6 +96,11 @@ func scanPruneCandidates(rows *sql.Rows) ([]core.PruneCandidate, error) {
 		if err != nil {
 			return nil, fmt.Errorf("store: parse prune updated time: %w", err)
 		}
+		if expanded != "" {
+			if candidate.LastExpanded, err = parseTime(expanded); err != nil {
+				return nil, fmt.Errorf("store: parse prune expansion time: %w", err)
+			}
+		}
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
@@ -104,28 +112,25 @@ func scanPruneCandidates(rows *sql.Rows) ([]core.PruneCandidate, error) {
 // ListConversationSummaries returns every summary ordered by deepest level,
 // then chronological coverage.
 func (s *SQLite) ListConversationSummaries(ctx context.Context, conversationID string) ([]core.Summary, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+summaryColumns+" FROM summaries WHERE conversation_id = ? ORDER BY depth DESC, earliest_seq ASC", conversationID)
+	rows, err := s.db.QueryContext(ctx, selectSummaries+" WHERE s.conversation_id = ? ORDER BY s.depth DESC, s.earliest_seq ASC", conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list conversation summaries: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var summaries []core.Summary
-	for rows.Next() {
-		summary, sErr := scanSummary(rows)
-		if sErr != nil {
-			return nil, fmt.Errorf("store: scan conversation summary: %w", sErr)
-		}
-		summaries = append(summaries, summary)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate conversation summaries: %w", err)
-	}
-	return summaries, nil
+	return scanSummaries(rows)
 }
 
-// DeleteConversations removes a bounded batch atomically and returns offload
-// paths for post-commit filesystem cleanup.
-func (s *SQLite) DeleteConversations(ctx context.Context, ids []string) (result core.DeleteConversationsResult, err error) {
+// PruneGuard is what must still hold for a conversation when it is deleted.
+type PruneGuard struct {
+	InactiveBefore time.Time
+	// IgnoreExpansions deletes also when a summary was expanded since then.
+	IgnoreExpansions bool
+}
+
+// DeleteConversations removes a bounded batch atomically and returns the
+// offloads for post-commit filesystem cleanup. A conversation that has been pinned,
+// or used at or after guard.InactiveBefore, is left alone: the plan and the backup
+// were made before that change.
+func (s *SQLite) DeleteConversations(ctx context.Context, ids []string, guard PruneGuard) (result core.DeleteConversationsResult, err error) {
 	if len(ids) == 0 || len(ids) > maxLifecycleBatch {
 		return result, fmt.Errorf("store: delete batch must contain 1..%d conversations", maxLifecycleBatch)
 	}
@@ -135,11 +140,18 @@ func (s *SQLite) DeleteConversations(ctx context.Context, ids []string) (result 
 	}
 	defer rollbackOnErr(tx, &err)
 	for _, id := range ids {
-		paths, deleted, dErr := deleteConversationRows(ctx, tx, id)
+		eligible, eErr := stillInactive(ctx, tx, id, guard)
+		if eErr != nil {
+			return result, eErr
+		}
+		if !eligible {
+			continue
+		}
+		offloads, deleted, dErr := deleteConversationRows(ctx, tx, id)
 		if dErr != nil {
 			return result, dErr
 		}
-		result.OffloadPaths = append(result.OffloadPaths, paths...)
+		result.Offloads = append(result.Offloads, offloads...)
 		result.Deleted += deleted
 	}
 	if err = tx.Commit(); err != nil {
@@ -148,13 +160,34 @@ func (s *SQLite) DeleteConversations(ctx context.Context, ids []string) (result 
 	return result, nil
 }
 
-func deleteConversationRows(ctx context.Context, tx *sql.Tx, id string) ([]string, int, error) {
-	paths, err := selectOffloadPaths(ctx, tx, id)
+func stillInactive(ctx context.Context, tx *sql.Tx, id string, guard PruneGuard) (bool, error) {
+	var eligible bool
+	err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM conversations c WHERE c.id = ?1 AND c.updated_at < ?2
+    AND NOT EXISTS (SELECT 1 FROM conversation_pins p WHERE p.conversation_id = c.id)
+    AND (?3 OR NOT EXISTS (SELECT 1 FROM summary_expansions e JOIN summaries s ON s.id = e.summary_id
+        WHERE s.conversation_id = c.id AND e.expanded_at >= ?2)))`,
+		id, fmtTime(guard.InactiveBefore), guard.IgnoreExpansions).Scan(&eligible)
+	if err != nil {
+		return false, fmt.Errorf("store: recheck prune eligibility: %w", err)
+	}
+	return eligible, nil
+}
+
+func deleteConversationRows(ctx context.Context, tx *sql.Tx, id string) ([]core.Offload, int, error) {
+	offloads, err := selectOffloads(ctx, tx, id)
 	if err != nil {
 		return nil, 0, err
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM messages_fts WHERE conversation_id = ?", id); err != nil {
-		return nil, 0, fmt.Errorf("store: delete message FTS rows: %w", err)
+	// Deleting the messages also removes them from the new indexes by trigger.
+	layout, err := searchLayout(ctx, tx, "main")
+	if err != nil {
+		return nil, 0, err
+	}
+	if layout == LayoutPending {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM messages_fts WHERE conversation_id = ?", id); err != nil {
+			return nil, 0, fmt.Errorf("store: delete message FTS rows: %w", err)
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM summaries_fts WHERE conversation_id = ?", id); err != nil {
 		return nil, 0, fmt.Errorf("store: delete summary FTS rows: %w", err)
@@ -167,27 +200,7 @@ func deleteConversationRows(ctx context.Context, tx *sql.Tx, id string) ([]strin
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: count deleted conversation: %w", err)
 	}
-	return paths, int(count), nil
-}
-
-func selectOffloadPaths(ctx context.Context, tx *sql.Tx, conversationID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT storage_uri FROM large_files WHERE conversation_id = ?", conversationID)
-	if err != nil {
-		return nil, fmt.Errorf("store: list deleted offloads: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var paths []string
-	for rows.Next() {
-		var path string
-		if err := rows.Scan(&path); err != nil {
-			return nil, fmt.Errorf("store: scan deleted offload: %w", err)
-		}
-		paths = append(paths, path)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate deleted offloads: %w", err)
-	}
-	return paths, nil
+	return offloads, int(count), nil
 }
 
 func wrapLifecycleError(err error, operation string) error {

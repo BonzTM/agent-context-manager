@@ -15,12 +15,18 @@
 // and runs `acm` with that directory as cwd.
 //
 // Capture (from `ctx.event.subscribe`, best-effort):
-//   user       session.inbox.enqueued (item.type "user") buffered by inboxID,
-//              ingested on session.inbox.delivered, dropped on cancel.
+//   user       session.inbox.enqueued (item.type "user" or "synthetic") buffered
+//              by inboxID, ingested on session.inbox.delivered, dropped on cancel.
+//              Synthetic items are host-generated, so they are marked automation.
 //   assistant  session.text.ended buffered per step (assistantMessageID, ordinal),
-//              ingested joined on session.step.ended / session.step.failed.
+//              ingested before the step's next tool call and on
+//              session.step.ended / session.step.failed. Text that follows a tool
+//              call in the same step is a separate message, "<id>:text:<ordinal>".
 //   tool       session.tool.input.started (name) + session.tool.called (input),
 //              ingested on session.tool.success / session.tool.failed.
+//   compaction session.compaction.ended (the host's summary), reported with
+//              `acm hook --event PostCompact`. The first plan after it carries a
+//              recovery text: what the agent was doing, in its own words.
 // The session `context` hook also ingests the current user message (same id as
 // its inboxID), because it can fire before the stream delivers that prompt.
 // Ingestion is idempotent (keyed on external_id) and serialized in event order.
@@ -36,13 +42,20 @@ type ContextPlan = {
   archive_placeholder?: string
   summary_text?: string
   recall_text?: string
-  resume_note?: string
+  recovery_text?: string
+  recovery_receipt?: unknown
 }
 
-type Ingest = { role: string; content: string; external_id: string; tool_name?: string }
+type Ingest = { role: string; content: string; external_id: string; tool_name?: string; origin?: string; event_at?: string }
+type TextBlock = { text: string; at?: string }
+
+const TEXT_SEGMENT = /:text:\d+$/
 
 const ACM_ARCHIVE_PREFIX = "[Archived by acm:"
 const ACM_RECALL_PREFIX = "<acm-recall>"
+const ACM_RECOVERY_PREFIX = "<acm-recovery>"
+// OpenCode shows its own compaction summary to the model as a user message.
+const CHECKPOINT_PREFIX = "<conversation-checkpoint>"
 const SYSTEM_HINT =
   "[Archived by acm: OpenCode active context may contain summary and recall parts. Use acm expand <sum-id>, acm describe <msg-id>, or acm grep <pattern> for deeper recovery.]"
 const MAX_CONTEXT_BYTES = 1 << 20
@@ -66,7 +79,8 @@ function bound(collection: Map<string, unknown>): void {
 function syntheticText(text: unknown): boolean {
   if (typeof text !== "string") return false
   const trimmed = text.trimStart()
-  return trimmed.startsWith(ACM_ARCHIVE_PREFIX) || trimmed.startsWith(ACM_RECALL_PREFIX)
+  return trimmed.startsWith(ACM_ARCHIVE_PREFIX) || trimmed.startsWith(ACM_RECALL_PREFIX) ||
+    trimmed.startsWith(ACM_RECOVERY_PREFIX)
 }
 
 function acmPart(part: any): boolean {
@@ -81,6 +95,16 @@ function safeJSON(value: unknown): string {
   }
 }
 
+// eventTime converts an event's epoch-millisecond `created` to RFC 3339.
+function eventTime(created: unknown): string | undefined {
+  if (typeof created !== "number" || !Number.isFinite(created) || created <= 0) return undefined
+  try {
+    return new Date(created).toISOString()
+  } catch {
+    return undefined
+  }
+}
+
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -91,6 +115,13 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
     const timer = setTimeout(done, ms)
     signal.addEventListener("abort", done, { once: true })
   })
+}
+
+// acmEnv drops CLAUDE_PROJECT_DIR. A server started from a Claude Code terminal
+// inherits it, and acm would then use that project instead of the location.
+function acmEnv(): Record<string, string | undefined> {
+  const { CLAUDE_PROJECT_DIR: _, ...env } = process.env
+  return env
 }
 
 // runAcm runs `acm <args>` in dir with input on stdin. It resolves stdout on a
@@ -107,7 +138,7 @@ function runAcm(dir: string, args: string[], input: string): Promise<string | un
     }
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn("acm", args, { cwd: dir, stdio: ["pipe", "pipe", "ignore"] })
+      child = spawn("acm", args, { cwd: dir, env: acmEnv(), stdio: ["pipe", "pipe", "ignore"] })
     } catch {
       return finish(undefined)
     }
@@ -146,6 +177,7 @@ function createQueue() {
 
 type Queue = ReturnType<typeof createQueue>
 
+// toolOutput renders a failure as {"error": ...}, as acm does for other hosts.
 function toolOutput(data: any): string {
   const parts = Array.isArray(data?.content) ? data.content : []
   const text = parts
@@ -153,7 +185,7 @@ function toolOutput(data: any): string {
     .filter(Boolean)
     .join("\n")
   if (typeof data?.error?.message !== "string") return text
-  return text ? `${data.error.message}\n${text}` : data.error.message
+  return safeJSON({ error: data.error.message, ...(text ? { result: text } : {}) })
 }
 
 // createSink queues `acm` ingestion for one location. The first use runs
@@ -173,24 +205,44 @@ function createSink(directory: string, queue: Queue) {
 
 type Sink = ReturnType<typeof createSink>
 
+// runHook reports a compaction event to acm and returns what acm prints.
+function runHook(directory: string, event: string, payload: Record<string, unknown>): Promise<string | undefined> {
+  return runAcm(directory, ["hook", "--agent", "opencode", "--event", event], JSON.stringify({ cwd: directory, ...payload }))
+}
+
 // createCapture returns the event handler for one location. It buffers partial
 // turns and sends finished messages to the sink.
-function createCapture(directory: string, ingest: Sink) {
-  const prompts = new Map<string, string>() // inboxID -> user text
-  const texts = new Map<string, Map<number, string>>() // assistantMessageID -> ordinal -> text
+function createCapture(directory: string, queue: Queue, ingest: Sink) {
+  const prompts = new Map<string, { text: string; origin: string }>() // by inboxID
+  const texts = new Map<string, Map<number, TextBlock>>() // assistantMessageID -> ordinal -> unsent text
+  const segmented = new Map<string, boolean>() // assistantMessageIDs whose first text was sent
   const toolNames = new Map<string, string>() // tool call id -> tool name
   const toolInputs = new Map<string, unknown>() // tool call id -> input
 
-  const flushStep = (data: any) => {
+  const flushText = (data: any) => {
     const id = data?.assistantMessageID
     const buffer = texts.get(id)
     texts.delete(id)
     if (!buffer) return
-    const content = [...buffer.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).filter(Boolean).join("\n")
-    ingest(data.sessionID, { role: "assistant", content, external_id: id })
+    const blocks = [...buffer.entries()].sort(([a], [b]) => a - b).filter(([, block]) => block.text)
+    if (blocks.length === 0) return
+    const externalID = segmented.has(id) ? `${id}:text:${blocks[0][0]}` : id
+    bound(segmented)
+    segmented.set(id, true)
+    ingest(data.sessionID, {
+      role: "assistant",
+      content: blocks.map(([, block]) => block.text).join("\n"),
+      external_id: externalID,
+      event_at: blocks[blocks.length - 1][1].at,
+    })
   }
 
-  const flushTool = (data: any) => {
+  const flushStep = (data: any) => {
+    flushText(data)
+    segmented.delete(data?.assistantMessageID)
+  }
+
+  const flushTool = (data: any, at?: string) => {
     const id = data?.id
     if (typeof id !== "string" || !id) return
     const name = toolNames.get(id) ?? "tool"
@@ -198,27 +250,28 @@ function createCapture(directory: string, ingest: Sink) {
     toolNames.delete(id)
     toolInputs.delete(id)
     const content = `[tool ${name}]\ninput: ${safeJSON(input)}\noutput: ${toolOutput(data)}`
-    ingest(data.sessionID, { role: "tool", content, external_id: id, tool_name: name })
+    ingest(data.sessionID, { role: "tool", content, external_id: id, tool_name: name, event_at: at })
   }
 
-  const handlers: Record<string, (data: any) => void> = {
+  const handlers: Record<string, (data: any, at?: string) => void> = {
     "session.inbox.enqueued": (data) => {
       const item = data?.item
-      if (item?.type !== "user" || typeof item.payload?.text !== "string") return
+      if ((item?.type !== "user" && item?.type !== "synthetic") || typeof item.payload?.text !== "string") return
       bound(prompts)
-      prompts.set(data.inboxID, item.payload.text)
+      prompts.set(data.inboxID, { text: item.payload.text, origin: item.type === "user" ? "human" : "automation" })
     },
-    "session.inbox.delivered": (data) => {
-      const text = prompts.get(data?.inboxID)
+    "session.inbox.delivered": (data, at) => {
+      const prompt = prompts.get(data?.inboxID)
       prompts.delete(data?.inboxID)
-      if (text) ingest(data.sessionID, { role: "user", content: text, external_id: data.inboxID })
+      if (!prompt?.text) return
+      ingest(data.sessionID, { role: "user", content: prompt.text, external_id: data.inboxID, origin: prompt.origin, event_at: at })
     },
     "session.inbox.cancelled": (data) => void prompts.delete(data?.inboxID),
-    "session.text.ended": (data) => {
+    "session.text.ended": (data, at) => {
       if (typeof data?.assistantMessageID !== "string" || typeof data.text !== "string") return
       bound(texts)
-      const buffer = texts.get(data.assistantMessageID) ?? new Map<number, string>()
-      buffer.set(Number(data.ordinal) || 0, data.text)
+      const buffer = texts.get(data.assistantMessageID) ?? new Map<number, TextBlock>()
+      buffer.set(Number(data.ordinal) || 0, { text: data.text, at })
       texts.set(data.assistantMessageID, buffer)
     },
     "session.step.ended": flushStep,
@@ -229,18 +282,24 @@ function createCapture(directory: string, ingest: Sink) {
       toolNames.set(data.id, data.name)
     },
     "session.tool.called": (data) => {
+      flushText(data) // the text precedes this call, so store it before the result
       if (typeof data?.id !== "string") return
       bound(toolInputs)
       toolInputs.set(data.id, data.input)
     },
     "session.tool.success": flushTool,
     "session.tool.failed": flushTool,
+    "session.compaction.ended": (data) => {
+      if (typeof data?.sessionID !== "string") return
+      const payload = { session_id: data.sessionID, trigger: data.reason, compact_summary: data.text }
+      queue.push(() => runHook(directory, "PostCompact", payload))
+    },
   }
 
   return (event: any): void => {
     try {
       if (event?.location?.directory !== directory || typeof event.type !== "string") return
-      handlers[event.type]?.(event.data)
+      handlers[event.type]?.(event.data, eventTime(event.created))
     } catch {
       /* best-effort: never break the agent */
     }
@@ -267,6 +326,15 @@ async function consumeEvents(events: any, signal: AbortSignal, handle: (event: a
   }
 }
 
+// normalizePlan replaces the null that some acm versions send for an empty list.
+function normalizePlan(value: any): any {
+  if (value && typeof value === "object") {
+    value.fresh_message_ids ??= []
+    value.summary_refs ??= []
+  }
+  return value
+}
+
 function validPlan(value: any): value is ContextPlan {
   const boundedText = (text: unknown) => text === undefined || (typeof text === "string" && text.length <= MAX_CONTEXT_BYTES)
   return value?.version === 1 &&
@@ -276,25 +344,34 @@ function validPlan(value: any): value is ContextPlan {
     Array.isArray(value.summary_refs) && value.summary_refs.length <= 128 &&
     value.summary_refs.every((id: unknown) => typeof id === "string") &&
     boundedText(value.archive_placeholder) && boundedText(value.summary_text) &&
-    boundedText(value.recall_text) && boundedText(value.resume_note)
+    boundedText(value.recall_text) && boundedText(value.recovery_text)
 }
 
-async function loadContextPlan(dir: string, sessionID: string, prompt: string): Promise<ContextPlan | undefined> {
-  const out = await runAcm(dir, ["opencode-context"], JSON.stringify({ session_id: sessionID, prompt }))
+async function loadContextPlan(dir: string, sessionID: string, prompt: string, live: string[]): Promise<ContextPlan | undefined> {
+  const out = await runAcm(dir, ["opencode-context"], JSON.stringify({ session_id: sessionID, prompt, live_message_ids: live, confirms_recovery: true }))
   if (out === undefined) return undefined
   try {
-    const plan = JSON.parse(out)
+    const plan = normalizePlan(JSON.parse(out))
     return validPlan(plan) ? plan : undefined
   } catch {
     return undefined
   }
 }
 
+function isCheckpoint(message: any): boolean {
+  return userPrompt(message).trimStart().startsWith(CHECKPOINT_PREFIX)
+}
+
+// latestUserIndex finds the prompt that the request answers. A checkpoint is one
+// only when nothing else is left to carry acm's context.
 function latestUserIndex(messages: any[]): number {
+  let checkpoint = -1
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index]?.role === "user") return index
+    if (messages[index]?.role !== "user") continue
+    if (!isCheckpoint(messages[index])) return index
+    if (checkpoint < 0) checkpoint = index
   }
-  return -1
+  return checkpoint
 }
 
 function userPrompt(message: any): string {
@@ -339,7 +416,8 @@ function contextPart(kind: string, text: string): Record<string, unknown> {
 
 function applyPlan(messages: any[], anchorIndex: number, plan: ContextPlan): void {
   const anchor = messages[anchorIndex]
-  const fresh = new Set(plan.fresh_message_ids)
+  // A message with any fresh text segment stays verbatim.
+  const fresh = new Set(plan.fresh_message_ids.map((id) => id.replace(TEXT_SEGMENT, "")))
   const recentStart = Math.min(anchorIndex, Math.max(0, messages.length - plan.fresh_tail_messages))
   let archived = 0
   for (let index = 0; plan.archive_placeholder && index < recentStart; index += 1) {
@@ -349,6 +427,7 @@ function applyPlan(messages: any[], anchorIndex: number, plan: ContextPlan): voi
   }
   const content = (anchor.content ?? []).filter((part: any) => !acmPart(part))
   if (plan.recall_text) content.push(contextPart("retrieved-context", plan.recall_text))
+  if (plan.recovery_text) content.push(contextPart("recovery", plan.recovery_text))
   if (plan.summary_text && archived > 0) content.push(contextPart("archive-summary", plan.summary_text))
   anchor.content = content
 }
@@ -364,7 +443,25 @@ function addSystemText(system: any, text: string): void {
 // run before the event stream delivers that prompt, then waits for queued
 // ingestion so the plan sees the latest turns.
 function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
-  const lastPlan = new Map<string, ContextPlan>()
+  // acm offers a recovery until this plugin confirms it. After that, the text is
+  // repeated here for the rest of the turn, because edits of a request are not kept.
+  const recoveries = new Map<string, { turn: string; text: string }>()
+
+  const keepRecovery = (sessionID: string, turn: string, plan: ContextPlan): void => {
+    if (plan.recovery_text) {
+      bound(recoveries)
+      recoveries.set(sessionID, { turn, text: plan.recovery_text })
+      return
+    }
+    const kept = recoveries.get(sessionID)
+    if (kept?.turn === turn) plan.recovery_text = kept.text
+    else recoveries.delete(sessionID)
+  }
+
+  const confirmRecovery = (sessionID: string, receipt: unknown): void => {
+    const input = JSON.stringify({ session_id: sessionID, recovery_receipt: receipt })
+    queue.push(() => runAcm(directory, ["opencode-context"], input))
+  }
 
   const context = async (event: any): Promise<void> => {
     try {
@@ -373,26 +470,29 @@ function createContextHooks(directory: string, queue: Queue, ingest: Sink) {
       if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_TRANSFORM_MESSAGES) return
       const anchorIndex = latestUserIndex(messages)
       if (anchorIndex < 0 || typeof event.sessionID !== "string") return
-      const prompt = userPrompt(messages[anchorIndex])
+      const prompt = isCheckpoint(messages[anchorIndex]) ? "" : userPrompt(messages[anchorIndex])
       const anchorID = messages[anchorIndex].id
       if (typeof anchorID === "string") ingest(event.sessionID, { role: "user", content: prompt, external_id: anchorID })
       await queue.drain()
-      const plan = await loadContextPlan(directory, event.sessionID, prompt)
+      const live = messages.map(messageKey).filter((key): key is string => key !== undefined)
+      const plan = await loadContextPlan(directory, event.sessionID, prompt, live)
       if (!plan) return
-      bound(lastPlan)
-      lastPlan.set(event.sessionID, plan)
+      keepRecovery(event.sessionID, typeof anchorID === "string" ? anchorID : prompt, plan)
       applyPlan(messages, anchorIndex, plan)
+      if (plan.recovery_receipt) confirmRecovery(event.sessionID, plan.recovery_receipt)
     } catch {
       /* best-effort: never break the agent */
     }
   }
 
+  // The summarizer sees the original messages, because context edits are not kept.
+  // It needs no acm summary, only advice on what to keep exact.
   const compaction = async (event: any): Promise<void> => {
     try {
-      const sessionID = event?.sessionID
-      if (typeof sessionID !== "string") return
-      const plan = lastPlan.get(sessionID) ?? (await loadContextPlan(directory, sessionID, ""))
-      if (plan?.resume_note) addSystemText(event.system, plan.resume_note)
+      if (typeof event?.sessionID !== "string") return
+      await queue.drain()
+      const guidance = await runHook(directory, "PreCompact", { session_id: event.sessionID })
+      if (guidance?.trim()) addSystemText(event.system, guidance.trim())
     } catch {
       /* best-effort */
     }
@@ -412,7 +512,7 @@ export default {
     const hooks = createContextHooks(directory, queue, ingest)
     await ctx.session.hook("context", hooks.context)
     await ctx.session.hook("compaction", hooks.compaction)
-    void consumeEvents(ctx.event, controller.signal, createCapture(directory, ingest))
+    void consumeEvents(ctx.event, controller.signal, createCapture(directory, queue, ingest))
     return () => controller.abort()
   },
 }

@@ -6,7 +6,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bonztm/agent-context-manager/internal/core"
 )
+
+func newRootCmd() *cobra.Command {
+	return newRootCmdWith(newApp(core.SystemClock{}))
+}
 
 func TestVersionCommand(t *testing.T) {
 	root := newRootCmd()

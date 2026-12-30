@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -13,7 +14,6 @@ import (
 )
 
 const (
-	defaultModel        = "gpt-5.4-mini"
 	hardMaxTools        = 100
 	hardMaxTurns        = 50
 	hardItemTimeout     = 30 * time.Minute
@@ -93,21 +93,17 @@ func (request Request) command() ([]string, string, error) {
 }
 
 func claudeCommand(request Request) []string {
-	return []string{
-		"claude", "-p", "--model", "haiku", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", "plan", "--safe-mode", "--strict-mcp-config",
-		"--mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands", "--no-chrome",
-		"--no-session-persistence", "--tools", "Read,Glob,Grep",
-		"--disallowedTools", "Edit,Write,NotebookEdit", "--max-turns", strconv.Itoa(request.MaxTurns),
-	}
+	return slices.Concat(
+		[]string{"claude", "-p", "--model", summarize.ClaudeModel, "--output-format", "stream-json", "--verbose"},
+		summarize.ClaudeIsolation(),
+		[]string{
+			"--permission-mode", "plan", "--tools", "Read,Glob,Grep", "--disallowedTools", "Edit,Write,NotebookEdit",
+			"--max-turns", strconv.Itoa(request.MaxTurns),
+		})
 }
 
 func codexCommand(request Request) []string {
-	argv := []string{
-		"codex", "exec", "--sandbox", "read-only", "--ephemeral", "--json", "--color", "never",
-		"--strict-config", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-		"-m", defaultModel,
-	}
+	argv := slices.Concat([]string{"codex", "exec"}, summarize.CodexIsolation(), []string{"--json", "-m", summarize.CodexModel})
 	if request.SchemaPath != "" {
 		argv = append(argv, "--output-schema", request.SchemaPath)
 	}

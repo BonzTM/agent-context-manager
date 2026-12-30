@@ -307,3 +307,66 @@ func TestMapperResumeRejectsChangedConfigurationBeforeWork(t *testing.T) {
 		t.Fatalf("processor called %d times for mismatched resume", calls)
 	}
 }
+
+// interruptedRun leaves the state of a run that stopped after its first item.
+func interruptedRun(t *testing.T, output string) (in, out string) {
+	t.Helper()
+	in = writeInput(t, []string{`{"id":0}`, `{"id":1}`})
+	out = filepath.Join(t.TempDir(), "out.jsonl")
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	mapper := &Mapper{Concurrency: 1, MaxRetries: 1, Process: func(ctx context.Context, _ json.RawMessage, _ int, _ string) (json.RawMessage, error) {
+		if calls++; calls == 1 {
+			return json.RawMessage(output), nil
+		}
+		cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	if _, err := mapper.Run(ctx, in, out); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted run error = %v", err)
+	}
+	return in, out
+}
+
+func resume(in, out string) (Result, error) {
+	mapper := &Mapper{Concurrency: 1, MaxRetries: 1, Process: func(_ context.Context, item json.RawMessage, _ int, _ string) (json.RawMessage, error) {
+		return item, nil
+	}}
+	return mapper.Run(context.Background(), in, out)
+}
+
+func TestMapperDoesNotResumeAStateItDoesNotUnderstand(t *testing.T) {
+	const manifest, item = "manifest.json", "items/000000000000.json"
+	tests := map[string]struct{ file, member string }{
+		"unknown manifest member":   {manifest, `"shards":4,`},
+		"duplicate manifest member": {manifest, `"version":1,`},
+		"unknown item member":       {item, `"cost":4,`},
+		"duplicate item member":     {item, `"index":0,`},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			in, out := interruptedRun(t, `{"ok":true}`)
+			path := filepath.Join(out+".acm-map-state", filepath.FromSlash(test.file))
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := "{" + test.member + strings.TrimPrefix(string(content), "{")
+			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := resume(in, out); err == nil || !strings.Contains(err.Error(), "remove "+out+".acm-map-state") {
+				t.Fatalf("resume error = %v, want a refusal that names the state directory", err)
+			}
+		})
+	}
+}
+
+func TestMapperResumesWithAnAmbiguousModelOutput(t *testing.T) {
+	in, out := interruptedRun(t, `{"a":1,"a":2,"text":"\ud800"}`)
+	result, err := resume(in, out)
+	if err != nil || result.Succeeded != 2 {
+		t.Fatalf("resume = %+v, %v; the output belongs to the model and must not stop the run", result, err)
+	}
+}
