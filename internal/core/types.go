@@ -147,6 +147,13 @@ type PruneCandidate struct {
 // DeleteConversationsResult lists external files whose owning database rows
 // were deleted and must be removed after the transaction commits.
 type DeleteConversationsResult struct {
-	Deleted      int
-	OffloadPaths []string
+	Deleted  int
+	Offloads []Offload
+}
+
+// Offload is the recorded location of a message's offloaded content.
+type Offload struct {
+	ConversationID string
+	MessageID      string
+	Path           string
 }

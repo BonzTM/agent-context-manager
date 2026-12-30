@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -103,13 +102,14 @@ func applyPrune(cmd *cobra.Command, a *app, sq *store.SQLite, db *store.DB, elig
 	if err != nil {
 		return err
 	}
-	if err := removeOffloads(result.OffloadPaths); err != nil {
+	cleanup, err := store.RemoveOffloads(store.OffloadDir(a.cfg.DBPath), result.Offloads)
+	if err != nil {
 		return fmt.Errorf("prune: database committed but offload cleanup failed; restore %s if rollback is required: %w", backupPath, err)
 	}
 	if skipped := len(ids) - result.Deleted; skipped > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "kept %d conversations that became active or pinned during the run\n", skipped)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "backup=%s deleted=%d offloads=%d mode=apply\n", backupPath, result.Deleted, len(result.OffloadPaths))
+	fmt.Fprintf(cmd.OutOrStdout(), "backup=%s deleted=%d offloads=%d kept_files=%d mode=apply\n", backupPath, result.Deleted, cleanup.Removed, cleanup.Kept)
 	return nil
 }
 
@@ -161,15 +161,6 @@ func printPruneLoss(cmd *cobra.Command, eligible []core.PruneCandidate, apply bo
 	fmt.Fprintf(cmd.OutOrStdout(), "WARNING: %s %d conversations: %d verbatim messages, %d summaries, and their search entries and offloaded files.\n"+
 		"acm grep, expand, describe and recall cannot find them afterwards; only the pre-prune backup keeps them.\n",
 		verb, len(eligible), messages, summaries)
-}
-
-func removeOffloads(paths []string) error {
-	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove %s: %w", path, err)
-		}
-	}
-	return nil
 }
 
 func pruneMode(apply bool) string {

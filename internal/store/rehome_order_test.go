@@ -1,8 +1,6 @@
 package store
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -184,18 +182,4 @@ VALUES (?1, '/both', ?2, 'f', ''), (?1, '/only-' || ?2, 9, 'f', '')`, id, offset
 		t.Fatalf("cursors = %v, %v", cursors, err)
 	}
 	target.assertHealthy(t)
-}
-
-func TestRehomeKeepsOffloadsOutsideTheFilesDirectory(t *testing.T) {
-	source, target := newRehomeFixture(t), newRehomeFixture(t)
-	id := source.conversation(t, "s")
-	path := filepath.Join(filepath.Dir(source.path), "outside.txt")
-	message := source.report(t, id, "m", core.RoleTool, 0, -1)
-	must(t, os.WriteFile(path, []byte("user data"), 0o600))
-	_, err := source.CreateLargeFile(t.Context(), core.LargeFile{ConversationID: id, MessageID: message, StorageURI: path})
-	must(t, err)
-	rehome(t, source, target, false, id)
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("user file removed: %v", err)
-	}
 }

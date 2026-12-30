@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/bonztm/agent-context-manager/internal/core"
 )
 
 // Schema names on the relocation connection. The source is SQLite's main
@@ -40,6 +41,7 @@ type RehomeResult struct {
 	Merged        int // of those, conversations the target already had
 	Messages      int64
 	Files         int
+	FilesKept     int // recorded source files that are not acm's own, so they stay
 	Removed       int // conversations removed from the source
 	Conflicts     int // conversations left in the source because no complete copy is possible
 	ChangedInPlay int // conversations left because the source changed during the move
@@ -71,8 +73,8 @@ func Rehome(ctx context.Context, sourcePath, targetPath string, options RehomeOp
 	defer func() { err = errors.Join(err, conn.Close()) }()
 	mover := &rehomer{
 		conn:     conn,
-		filesDir: filepath.Join(filepath.Dir(targetPath), "files"),
-		srcFiles: filepath.Join(filepath.Dir(sourcePath), "files"),
+		filesDir: OffloadDir(targetPath),
+		srcFiles: OffloadDir(sourcePath),
 	}
 	if err = mover.attach(ctx, targetPath); err != nil {
 		return result, err
@@ -306,7 +308,7 @@ func (r *rehomer) removeSource(ctx context.Context, ids []string, result *Rehome
 		}
 		complete = append(complete, id)
 	}
-	paths, err := deleteSourceRows(ctx, tx, complete)
+	offloads, err := deleteSourceRows(ctx, tx, complete)
 	if err != nil {
 		return err
 	}
@@ -315,20 +317,22 @@ func (r *rehomer) removeSource(ctx context.Context, ids []string, result *Rehome
 	}
 	result.Removed += len(complete)
 	result.ChangedInPlay += changed
-	if r.srcFiles == r.filesDir {
+	if sameDir(r.srcFiles, r.filesDir) {
 		return nil // both databases share the directory, so the files are in use
 	}
-	return removeOffloadedFiles(r.srcFiles, paths)
+	cleanup, err := RemoveOffloads(r.srcFiles, offloads)
+	result.FilesKept += cleanup.Kept
+	return err
 }
 
-func deleteSourceRows(ctx context.Context, tx *sql.Tx, ids []string) ([]string, error) {
-	var paths []string
+func deleteSourceRows(ctx context.Context, tx *sql.Tx, ids []string) ([]core.Offload, error) {
+	var offloads []core.Offload
 	for _, id := range ids {
-		found, err := selectOffloadPaths(ctx, tx, id)
+		found, err := selectOffloads(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
-		paths = append(paths, found...)
+		offloads = append(offloads, found...)
 	}
 	encoded, err := json.Marshal(ids)
 	if err != nil {
@@ -353,7 +357,7 @@ func deleteSourceRows(ctx context.Context, tx *sql.Tx, ids []string) ([]string, 
 			return nil, fmt.Errorf("store: remove relocated %s: %w", table, err)
 		}
 	}
-	return paths, nil
+	return offloads, nil
 }
 
 // sourceDeleteOrder adds the old index while the source still searches it.
