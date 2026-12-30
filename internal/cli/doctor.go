@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bonztm/agent-context-manager/internal/config"
+	"github.com/bonztm/agent-context-manager/internal/privacy"
 	"github.com/bonztm/agent-context-manager/internal/store"
 )
 
@@ -86,6 +87,13 @@ func (a *app) examine(ctx context.Context, sq *store.SQLite, db *store.DB) (repo
 	report.warnings = slices.Concat(report.integration.Warnings, a.scopeWarnings(ctx, db))
 	if failed := a.hookFailureWarning(); failed != "" {
 		report.warnings = append(report.warnings, failed)
+	}
+	placeholders, err := sq.CountMessagesWithContent(ctx, privacy.FailedText)
+	if err != nil {
+		return report, err
+	}
+	if placeholders > 0 {
+		report.warnings = append(report.warnings, fmt.Sprintf("%d message(s) have no text, because redaction failed during capture. Report this as a bug.", placeholders))
 	}
 	return report, nil
 }

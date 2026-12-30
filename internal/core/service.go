@@ -85,6 +85,7 @@ type PolicyDecision struct {
 	SessionExcluded  bool
 	MessagesExcluded int
 	MessagesRedacted int
+	MessagesFailed   int // stored with a placeholder, because a detector failed
 }
 
 // MessagePolicy transforms or excludes untrusted capture input before any
@@ -101,6 +102,7 @@ type IngestResult struct {
 	Tokens         int // tokens across newly stored messages
 	Excluded       int
 	Redacted       int
+	Failed         int // stored with a placeholder instead of their text
 }
 
 // Ingest ensures the conversation exists and appends each message, computing
@@ -119,7 +121,7 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (IngestResult, 
 	if err != nil {
 		return IngestResult{}, err
 	}
-	res := IngestResult{Excluded: decision.MessagesExcluded, Redacted: decision.MessagesRedacted}
+	res := IngestResult{Excluded: decision.MessagesExcluded, Redacted: decision.MessagesRedacted, Failed: decision.MessagesFailed}
 	if decision.SessionExcluded || (originalMessages > 0 && len(req.Messages) == 0 && req.Cursor == nil) {
 		return res, nil
 	}
@@ -198,6 +200,7 @@ func (s *Service) applyPolicyPerMessage(req IngestRequest) (IngestRequest, Polic
 		total.SessionExcluded = total.SessionExcluded || decision.SessionExcluded
 		total.MessagesExcluded += decision.MessagesExcluded
 		total.MessagesRedacted += decision.MessagesRedacted
+		total.MessagesFailed += decision.MessagesFailed
 		filtered.Messages = append(filtered.Messages, result.Messages...)
 	}
 	return filtered, total

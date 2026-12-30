@@ -5,9 +5,6 @@ import (
 	"strings"
 )
 
-// maxRegion bounds the search for the end of one object or indented block.
-const maxRegion = 16 << 10
-
 // pluralWords name collections: every value inside is a secret, whatever its key.
 var pluralWords = map[string]string{
 	"passwords": "password", "secrets": "secret", "credentials": "password", "creds": "password", "tokens": "token",
@@ -31,10 +28,10 @@ func (r *redactor) inheritedKind(key string) keyKind {
 	if r.kubernetes && isKubernetesData(key) {
 		return keyStrong
 	}
-	if len(key) < 4 || len(key) > maxKeyLength || !strings.EqualFold(key[len(key)-1:], "s") {
+	if len(key) < 4 || !strings.EqualFold(key[len(key)-1:], "s") {
 		return keyNone
 	}
-	words := splitWords(key)
+	words := splitWords(keySuffix(key))
 	if len(words) == 0 || pluralWords[words[len(words)-1]] == "" {
 		return keyNone
 	}
@@ -47,7 +44,7 @@ func isNeutral(key string) bool {
 	if neutralKeys[strings.ToLower(key)] {
 		return true
 	}
-	words := splitWords(key)
+	words := splitWords(keySuffix(key))
 	return len(words) > 0 && neutralKeys[words[len(words)-1]]
 }
 
@@ -57,7 +54,7 @@ func (r *redactor) inheritedValue(kind keyKind, key, value string, form valueFor
 	if isNeutral(key) || looksLikePath(value) || strings.Count(value, " ") > 2 || !hasLetter(key) {
 		return "", false
 	}
-	if strings.Trim(value, "0123456789.,-") == "" {
+	if strings.Trim(value, "0123456789.,-") == "" || (kind == keyWeak && isDesignValue(value)) {
 		return "", false
 	}
 	return r.keyedValue(kind, key, value, form)
@@ -71,6 +68,27 @@ func isPrivateKeyMember(key, value string) bool {
 	default:
 		return false
 	}
+}
+
+// isDesignValue recognizes the members of a design-token collection: colors, sizes
+// and names such as blue-500.
+func isDesignValue(value string) bool {
+	if color, ok := strings.CutPrefix(value, "#"); ok {
+		return len(color) <= 8 && strings.Trim(color, "0123456789abcdefABCDEF") == ""
+	}
+	for word := range strings.FieldsFuncSeq(value, func(c rune) bool { return strings.ContainsRune("-._ /%,", c) }) {
+		unit := strings.TrimLeft(word, "0123456789")
+		if len(unit) != len(word) && len(unit) > 3 {
+			return false
+		}
+		if len(unit) == len(word) && (hasDigit(strings.TrimRight(word, "0123456789")) || len(word) > 24 || strings.ToLower(word) != word) {
+			return false
+		}
+		if len(unit) != len(word) && hasDigit(unit) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasLetter(value string) bool {
@@ -107,8 +125,7 @@ func (r *redactor) openRegion(value, key string, keyStart, after int) region {
 
 func braceEnd(value string, start int) int {
 	depth := 0
-	limit := min(len(value), start+maxRegion)
-	for index := start; index < limit; index++ {
+	for index := start; index < len(value); index++ {
 		switch value[index] {
 		case '{':
 			depth++
@@ -119,7 +136,7 @@ func braceEnd(value string, start int) int {
 			}
 		}
 	}
-	return limit
+	return len(value)
 }
 
 // newlineAt returns the line break at index as it is written: raw, or escaped at
@@ -133,7 +150,7 @@ func newlineAt(value string, index int) string {
 		return "\r\n"
 	}
 	run := 0
-	for run < len(rest) && run < maxSpaces && rest[run] == '\\' {
+	for run < len(rest) && rest[run] == '\\' {
 		run++
 	}
 	if run == 0 || run == len(rest) {
@@ -149,10 +166,12 @@ func newlineAt(value string, index int) string {
 	return ""
 }
 
-// indentBefore is the column of a YAML key. A list dash counts as indentation.
+// indentBefore is the column of a YAML key. A list dash counts as indentation. The
+// column must be exact: blocks then nest only as deep as the text is indented, which
+// keeps repeated searches for their ends cheap.
 func indentBefore(value string, start int) int {
 	index := start
-	for index > 0 && start-index < maxSpaces && (value[index-1] == ' ' || value[index-1] == '-') {
+	for index > 0 && (value[index-1] == ' ' || value[index-1] == '-') {
 		index--
 	}
 	return start - index
@@ -161,13 +180,13 @@ func indentBefore(value string, start int) int {
 // blockEnd returns the end of the lines that are indented deeper than indent and
 // follow the line break form at start. It excludes the last line break.
 func blockEnd(value string, start int, form string, indent int) int {
-	limit := min(len(value), start+maxRegion)
+	escapes := strings.IndexFunc(form, func(c rune) bool { return c != '\\' })
 	end := start
 	for index := start; strings.HasPrefix(value[index:], form); {
 		line := index + len(form)
-		length := strings.Index(value[line:limit], form)
+		length := strings.Index(value[line:], form)
 		if length < 0 {
-			length = limit - line
+			length = len(value) - line
 		}
 		text := value[line : line+length]
 		if trimmed := strings.TrimLeft(text, " "); trimmed != "" {
@@ -175,14 +194,11 @@ func blockEnd(value string, start int, form string, indent int) int {
 				return end
 			}
 			end = line + length
-			if stop := outerQuote(text, len(form)-1); stop >= 0 {
+			if stop := outerQuote(text, escapes); stop >= 0 {
 				return line + stop
 			}
 		}
 		index = line + length
-		if index >= limit {
-			break
-		}
 	}
 	return end
 }
@@ -209,9 +225,10 @@ func outerQuote(text string, run int) int {
 	return -1
 }
 
-// blockScalar locates the text of password: | or of a value on the next line.
+// blockScalar locates the text of password: | or of a value on the next line. Only
+// a strong name takes a text of several lines.
 func (found *assignment) blockScalar(value string, keyStart, after int) bool {
-	start := skipSpaces(value, after)
+	start := skipTags(value, skipSpaces(value, after))
 	header := start
 	if header < len(value) && (value[header] == '|' || value[header] == '>') {
 		header++
@@ -221,30 +238,57 @@ func (found *assignment) blockScalar(value string, keyStart, after int) bool {
 	}
 	literal := header > start
 	header = skipSpaces(value, header)
-	if header >= len(value) {
-		return false
-	}
 	form := newlineAt(value, header)
 	if form == "" {
-		return false
-	}
-	end := blockEnd(value, header, form, indentBefore(value, keyStart))
-	if end <= header {
 		return false
 	}
 	first := header
 	for strings.HasPrefix(value[first:], form) {
 		first = skipIndent(value, first+len(form))
 	}
-	if first >= end {
+	indent := indentBefore(value, keyStart)
+	end := lineEnd(value, first, form)
+	if first == end || first-lineStart(value, first) <= indent {
 		return false
 	}
-	text := value[first:end]
-	if !literal && (strings.Contains(text, form) || strings.ContainsAny(text, " :{[\"'") || strings.HasPrefix(text, "-")) {
+	if literal && found.kind != keyWeak {
+		end = blockEnd(value, header, form, indent)
+	} else if !singleLine(value, first, end, form, indent) {
 		return false
 	}
 	found.start, found.end, found.form.quoted = first, end, literal
-	return true
+	found.form.block = strings.Contains(value[first:max(first, end)], form)
+	return end > first
+}
+
+// lineStart returns the start of the indentation in front of index.
+func lineStart(value string, index int) int {
+	for index > 0 && value[index-1] == ' ' {
+		index--
+	}
+	return index
+}
+
+func lineEnd(value string, start int, form string) int {
+	length := strings.Index(value[start:], form)
+	if length < 0 {
+		return len(value)
+	}
+	return start + length
+}
+
+// singleLine reports whether the line from first to end is one word and the only
+// line of its block.
+func singleLine(value string, first, end int, form string, indent int) bool {
+	text := value[first:end]
+	if strings.ContainsAny(text, " :{[\"'") || strings.HasPrefix(text, "-") {
+		return false
+	}
+	next := end
+	for strings.HasPrefix(value[next:], form) {
+		next = skipIndent(value, next+len(form))
+	}
+	return next == len(value) || next-lineStart(value, next) <= indent
 }
 
 func skipIndent(value string, index int) int {
@@ -266,7 +310,7 @@ func (r *redactor) listItems(output *splicer, found assignment, keyStart, after 
 		return after
 	}
 	indent := indentBefore(value, keyStart)
-	for index, limit := start, min(len(value), start+maxRegion); index < limit && strings.HasPrefix(value[index:], form); {
+	for index := start; strings.HasPrefix(value[index:], form); {
 		dash := skipIndent(value, index+len(form))
 		if dash-index-len(form) < indent || !strings.HasPrefix(value[dash:], "- ") {
 			break
@@ -276,7 +320,7 @@ func (r *redactor) listItems(output *splicer, found assignment, keyStart, after 
 		if !strings.HasSuffix(strings.TrimRight(value[item.start:item.end], " "), ":") && r.replaceValue(output, item) {
 			after = item.end
 		}
-		next := strings.Index(value[item.end:limit], form)
+		next := strings.Index(value[item.end:], form)
 		if next < 0 {
 			break
 		}

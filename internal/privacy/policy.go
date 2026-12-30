@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	maxJSONNodes     = 10_000
 	acmArchivePrefix = "[Archived by acm:"
 	acmRecallPrefix  = "<acm-recall>"
 	acmRecoverPrefix = "<acm-recovery>"
@@ -66,12 +65,14 @@ func (policy *Policy) Apply(request core.IngestRequest) (core.IngestRequest, cor
 	filtered.Messages = make([]core.IngestMessage, 0, len(request.Messages))
 	var decision core.PolicyDecision
 	for _, message := range request.Messages {
-		if policy.excludeMessage(message) {
+		redacted, excluded, failed := policy.applyMessage(message)
+		switch {
+		case excluded:
 			decision.MessagesExcluded++
 			continue
-		}
-		redacted, changed := policy.redactMessage(message)
-		if changed {
+		case failed:
+			decision.MessagesFailed++
+		case redacted != message:
 			decision.MessagesRedacted++
 		}
 		filtered.Messages = append(filtered.Messages, redacted)
@@ -106,15 +107,19 @@ func syntheticContext(message core.IngestMessage) bool {
 		(message.Role == core.RoleUser && strings.HasPrefix(trimmed, openCodeCheckpoint))
 }
 
-func (policy *Policy) redactMessage(message core.IngestMessage) (core.IngestMessage, bool) {
+func (policy *Policy) redactMessage(message core.IngestMessage) core.IngestMessage {
 	redacted := message
-	redacted.Content, _ = policy.RedactText(message.Content)
-	redacted.Raw, _ = policy.RedactText(message.Raw)
-	redacted.ToolName, _ = policy.RedactText(message.ToolName)
-	redacted.ExternalID, _ = policy.RedactIdentifier(message.ExternalID)
-	redacted.TurnID, _ = policy.RedactIdentifier(message.TurnID)
-	redacted.AgentID, _ = policy.RedactIdentifier(message.AgentID)
-	return redacted, redacted != message
+	redacted.Content, _ = policy.redactText(message.Content)
+	redacted.Raw, _ = policy.redactText(message.Raw)
+	redacted.ToolName, _ = policy.redactText(message.ToolName)
+	return policy.redactIdentifiers(redacted)
+}
+
+func (policy *Policy) redactIdentifiers(message core.IngestMessage) core.IngestMessage {
+	message.ExternalID, _ = policy.RedactIdentifier(message.ExternalID)
+	message.TurnID, _ = policy.RedactIdentifier(message.TurnID)
+	message.AgentID, _ = policy.RedactIdentifier(message.AgentID)
+	return message
 }
 
 func (policy *Policy) rawContainsExcludedPath(raw string) bool {
@@ -126,7 +131,7 @@ func (policy *Policy) rawContainsExcludedPath(raw string) bool {
 		return false
 	}
 	stack := []any{root}
-	for visited := 0; len(stack) > 0 && visited < maxJSONNodes; visited++ {
+	for len(stack) > 0 {
 		last := len(stack) - 1
 		value := stack[last]
 		stack = stack[:last]

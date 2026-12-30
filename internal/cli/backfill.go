@@ -21,6 +21,7 @@ const (
 )
 
 type backfillResult struct {
+	Failed         int // stored without their text, because redaction failed
 	ConversationID string
 	Transcripts    int
 	Unavailable    int
@@ -106,6 +107,9 @@ func runBackfill(cmd *cobra.Command, a *app, scope backfillScope, apply bool) er
 			backfillMode(apply)); wErr != nil {
 			return wErr
 		}
+		if result.Failed > 0 {
+			a.logger.Warn("redaction failed, so these messages have no text", "conversation", result.ConversationID, "messages", result.Failed)
+		}
 	}
 	return nil
 }
@@ -169,6 +173,7 @@ func backfillConversation(ctx context.Context, service *core.Service, sq *store.
 		Messages: scan.candidates, OriginHints: scan.hints, DryRun: !apply,
 	})
 	result.Missing = ingested.Appended
+	result.Failed = ingested.Failed
 	if apply {
 		result.Appended = ingested.Appended
 	}

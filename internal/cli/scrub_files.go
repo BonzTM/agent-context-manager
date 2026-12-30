@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/bonztm/agent-context-manager/internal/config"
+	"github.com/bonztm/agent-context-manager/internal/core"
+	"github.com/bonztm/agent-context-manager/internal/store"
 )
 
 const (
@@ -74,17 +76,37 @@ func (s *scrubber) scrubFiles(ctx context.Context) (scrubTally, error) {
 		}
 	}
 	for after := ""; ; {
-		paths, last, err := s.store.OffloadPaths(ctx, after, scrubPathPage)
-		if err != nil || len(paths) == 0 {
+		offloads, last, err := s.store.RecordedOffloads(ctx, after, scrubPathPage)
+		if err != nil || len(offloads) == 0 {
 			return tally, err
 		}
-		for _, path := range paths {
-			if err := visit(filepath.Clean(path)); err != nil {
+		for _, offload := range offloads {
+			path, err := s.recordedPath(databaseDir, offload)
+			if err != nil {
 				return tally, err
+			}
+			if err := visit(path); err != nil {
+				return tally, err
+			}
+			if !exists(path) {
+				tally.missing++
 			}
 		}
 		after = last
 	}
+}
+
+// recordedPath returns where a recorded offload file is now. The directory of the
+// database can have moved since acm recorded the path.
+func (s *scrubber) recordedPath(databaseDir string, offload core.Offload) (string, error) {
+	filesDir := store.OffloadDir(s.app.cfg.DBPath)
+	if s.apply {
+		// An interrupted swap leaves only the set-aside file at the new place.
+		if err := recoverOffload(databaseDir, filepath.Join(filesDir, offload.ConversationID, offload.MessageID+".txt")); err != nil {
+			return "", err
+		}
+	}
+	return store.CurrentOffloadPath(filesDir, offload), nil
 }
 
 // scrubRecorded finishes an interrupted swap of an offload file and scrubs it.
@@ -103,7 +125,10 @@ func (s *scrubber) scrubRecorded(ctx context.Context, databaseDir, path string, 
 	return nil
 }
 
-func (s *scrubber) reportForeignFiles(tally scrubTally) {
+func (s *scrubber) reportSkippedFiles(tally scrubTally) {
+	if tally.missing > 0 {
+		fmt.Fprintf(s.out, "WARNING: %d recorded offloaded file(s) are missing. If the database was moved or copied without its files directory, the old files can still hold secrets.\n", tally.missing)
+	}
 	if tally.foreign > 0 {
 		fmt.Fprintf(s.out, "WARNING: %d file(s) were not checked, because they are not acm's own offload files\n", tally.foreign)
 	}
@@ -139,7 +164,7 @@ func (s *scrubber) scrubFile(ctx context.Context, path string, tally *scrubTally
 		return fmt.Errorf("read offloaded file: %w", err)
 	}
 	tally.scanned++
-	redacted, counts := s.policy.RedactText(string(content))
+	redacted, counts := s.redactOrKeep(path, string(content), s.policy.TryRedactText)
 	if redacted == string(content) {
 		return nil
 	}
@@ -151,7 +176,8 @@ func (s *scrubber) scrubFile(ctx context.Context, path string, tally *scrubTally
 	if err := replaceOffload(path, []byte(redacted), info.Mode().Perm()); err != nil {
 		return err
 	}
-	return s.store.SetOffloadSize(ctx, path, int64(len(redacted)))
+	conversationID, messageID := filepath.Base(filepath.Dir(path)), strings.TrimSuffix(filepath.Base(path), ".txt")
+	return s.store.SetOffloadSize(ctx, conversationID, messageID, int64(len(redacted)))
 }
 
 // replaceOffload swaps in the new content and then overwrites the old file.

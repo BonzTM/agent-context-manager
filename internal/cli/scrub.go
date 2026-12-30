@@ -65,6 +65,13 @@ func newScrubCmd(a *app) *cobra.Command {
 	return cmd
 }
 
+// textPolicy is the part of privacy.Policy that a scrub needs. It keeps a stored
+// text when a detector fails, so it must hear about the failure.
+type textPolicy interface {
+	TryRedactText(value string) (string, privacy.Counts, error)
+	RedactIdentifier(value string) (string, privacy.Counts)
+}
+
 // errStillWriting means that the run cannot vouch for every stored row.
 var errStillWriting = errors.New("other processes keep storing messages, so not every row was checked; stop your agents")
 
@@ -72,12 +79,13 @@ var errStillWriting = errors.New("other processes keep storing messages, so not 
 type scrubber struct {
 	app    *app
 	store  *store.SQLite
-	policy *privacy.Policy
+	policy textPolicy
 	apply  bool
 	// allowActive skips the check for a recent capture.
 	allowActive  bool
 	out          io.Writer
 	lastProgress time.Time
+	failed       map[string]bool            // rows and files that no detector run completed for
 	marks        map[string]store.ScrubMark // per table, the last row checked
 	version      int64                      // the data version that marks belong to
 }
@@ -131,7 +139,43 @@ func (s *scrubber) run(ctx context.Context) error {
 		}
 		matched += late
 	}
-	return s.summarize(matched)
+	if err := s.summarize(matched); err != nil {
+		return err
+	}
+	return s.reportFailures(ctx)
+}
+
+// redactOrKeep returns value itself when a detector fails, and notes the place.
+func (s *scrubber) redactOrKeep(place, value string, redact func(string) (string, privacy.Counts, error)) (string, privacy.Counts) {
+	redacted, counts, err := redact(value)
+	if err != nil {
+		s.markFailed(place)
+		return value, counts
+	}
+	return redacted, counts
+}
+
+func (s *scrubber) markFailed(place string) {
+	if s.failed == nil {
+		s.failed = map[string]bool{}
+	}
+	s.failed[place] = true
+}
+
+// reportFailures fails the run when a detector could not check a stored text. That
+// text stays as it is, because a placeholder would destroy it.
+func (s *scrubber) reportFailures(ctx context.Context) error {
+	placeholders, err := s.store.CountMessagesWithContent(ctx, privacy.FailedText)
+	if err != nil {
+		return err
+	}
+	if placeholders > 0 {
+		fmt.Fprintf(s.out, "WARNING: %d message(s) were stored without their text, because redaction failed during capture\n", placeholders)
+	}
+	if len(s.failed) > 0 {
+		return fmt.Errorf("a detector failed on %d row(s) or file(s); they were left unchanged and can still hold secrets; report this as a bug", len(s.failed))
+	}
+	return nil
 }
 
 // scan checks every table and file once, from the start. A run after an
@@ -155,7 +199,7 @@ func (s *scrubber) scan(ctx context.Context) (matched int, err error) {
 		return matched, err
 	}
 	s.report("offloaded files", files)
-	s.reportForeignFiles(files)
+	s.reportSkippedFiles(files)
 	return matched + files.matched, nil
 }
 
@@ -327,6 +371,7 @@ func (s *scrubber) summarize(matched int) error {
 // scrubTally counts one table or the offloaded files.
 type scrubTally struct {
 	scanned, matched int
+	missing          int // recorded files that do not exist
 	foreign          int // files that are not acm's own offload files
 	classes          privacy.Counts
 }
@@ -413,7 +458,9 @@ func (s *scrubber) inspect(target store.ScrubTarget, rows []store.ScrubRow) ([]s
 	for _, row := range rows {
 		after := make([]string, len(row.Values))
 		for index, value := range row.Values {
-			redacted, counts := s.redactColumn(target.Columns[index], row.Key, value)
+			redacted, counts := s.redactOrKeep(target.Table+"/"+row.Key, value, func(value string) (string, privacy.Counts, error) {
+				return s.redactColumn(target.Columns[index], row.Key, value)
+			})
 			after[index] = redacted
 			tally.add(counts)
 		}
@@ -424,10 +471,11 @@ func (s *scrubber) inspect(target store.ScrubTarget, rows []store.ScrubRow) ([]s
 	return changes, tally.classes
 }
 
-func (s *scrubber) redactColumn(column, key, value string) (string, privacy.Counts) {
+func (s *scrubber) redactColumn(column, key, value string) (string, privacy.Counts, error) {
 	switch column {
 	case "external_id", "turn_id", "agent_id":
-		return s.policy.RedactIdentifier(value)
+		redacted, counts := s.policy.RedactIdentifier(value)
+		return redacted, counts, nil
 	case "session_id":
 		redacted, counts := s.policy.RedactIdentifier(value)
 		if redacted != value {
@@ -435,8 +483,8 @@ func (s *scrubber) redactColumn(column, key, value string) (string, privacy.Coun
 			// stored this session under the shorter redacted id.
 			redacted += "-" + key
 		}
-		return redacted, counts
+		return redacted, counts, nil
 	default:
-		return s.policy.RedactText(value)
+		return s.policy.TryRedactText(value)
 	}
 }

@@ -120,6 +120,16 @@ func allSecretCases() []secretCase {
 	return slices.Concat(secretCases(), structuredCases(), commandCases(), tokenCases())
 }
 
+// mustRedact fails on a detector failure, which RedactText hides behind a placeholder.
+func mustRedact(tb testing.TB, policy *Policy, text string) (string, Counts) {
+	tb.Helper()
+	redacted, counts, err := policy.TryRedactText(text)
+	if err != nil {
+		policy.redactText(text) // panic again, for the stack
+	}
+	return redacted, counts
+}
+
 func TestRedactTextCoversEveryFormatAtEveryEscapeDepth(t *testing.T) {
 	policy := defaultPolicy(t)
 	for _, test := range allSecretCases() {
@@ -137,7 +147,7 @@ func TestRedactTextCoversEveryFormatAtEveryEscapeDepth(t *testing.T) {
 		}
 		for _, form := range forms {
 			t.Run(test.name+"/"+form.name, func(t *testing.T) {
-				redacted, counts := policy.RedactText(form.text)
+				redacted, counts := mustRedact(t, policy, form.text)
 				if strings.Contains(redacted, test.secret) {
 					t.Fatalf("secret survived:\n in: %s\nout: %s", form.text, redacted)
 				}
@@ -147,7 +157,7 @@ func TestRedactTextCoversEveryFormatAtEveryEscapeDepth(t *testing.T) {
 				if json.Valid([]byte(form.text)) && !json.Valid([]byte(redacted)) {
 					t.Fatalf("JSON became invalid:\n in: %s\nout: %s", form.text, redacted)
 				}
-				if again, _ := policy.RedactText(redacted); again != redacted {
+				if again, _ := mustRedact(t, policy, redacted); again != redacted {
 					t.Fatalf("not idempotent:\nfirst:  %s\nsecond: %s", redacted, again)
 				}
 			})
@@ -202,7 +212,7 @@ func TestRedactTextKeepsOrdinaryCodeReadable(t *testing.T) {
 		`{"input_tokens": 1200, "cache_key": "linux-go-1.26"}`,
 	} {
 		t.Run(text, func(t *testing.T) {
-			if redacted, counts := policy.RedactText(text); redacted != text {
+			if redacted, counts := mustRedact(t, policy, text); redacted != text {
 				t.Fatalf("over-redacted %v:\n in: %s\nout: %s", counts, text, redacted)
 			}
 		})
@@ -213,7 +223,7 @@ func TestRedactTextKeepsNeighborsAndNestedJSON(t *testing.T) {
 	policy := defaultPolicy(t)
 	inner := `{"password":"a\"b` + fakeWord + `","keep":"yes"}`
 	outer := `{ "tool_input" : {"command":"` + escapeJSON(t, "curl -d '"+inner+"' http://x.test") + `"}, "n": 1.50 }`
-	redacted, _ := policy.RedactText(outer)
+	redacted, _ := mustRedact(t, policy, outer)
 	var decoded struct {
 		ToolInput struct{ Command string } `json:"tool_input"`
 	}
@@ -235,7 +245,7 @@ func TestAllowValuesAndExcludedClassesSeeEscapedText(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := `{"out":"{\"password\":\"` + fakeWord + `\"}"}`
-	if redacted, _ := policy.RedactText(text); redacted != text {
+	if redacted, _ := mustRedact(t, policy, text); redacted != text {
 		t.Fatalf("allowed value was redacted: %s", redacted)
 	}
 	for _, class := range []string{classCredential, classSecrets} {
@@ -296,11 +306,11 @@ func FuzzRedactText(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, value string) {
 		for _, input := range []string{value, encodeJSONString(value), `{"password":` + encodeJSONString(value) + `}`} {
-			redacted, _ := policy.RedactText(input)
+			redacted, _ := mustRedact(t, policy, input)
 			if json.Valid([]byte(input)) && !json.Valid([]byte(redacted)) {
 				t.Fatalf("JSON became invalid:\n in: %q\nout: %q", input, redacted)
 			}
-			if again, _ := policy.RedactText(redacted); again != redacted {
+			if again, _ := mustRedact(t, policy, redacted); again != redacted {
 				t.Fatalf("not idempotent:\n in: %q\nfirst:  %q\nsecond: %q", input, redacted, again)
 			}
 		}
@@ -308,6 +318,15 @@ func FuzzRedactText(f *testing.F) {
 }
 
 func megabyte(line string) string { return strings.Repeat(line, 1<<20/len(line)+1)[:1<<20] }
+
+// nestedBlocks indents each line deeper than the one before.
+func nestedBlocks(line string) string {
+	var text strings.Builder
+	for depth := 0; text.Len() < 1<<20; depth++ {
+		text.WriteString(strings.Repeat(" ", depth) + line + "\n")
+	}
+	return text.String()
+}
 
 // adversarialTexts target the scanners that could become quadratic.
 func adversarialTexts() map[string]string {
@@ -325,6 +344,19 @@ func adversarialTexts() map[string]string {
 		"curl":            megabyte("curl "),
 		"block scalars":   megabyte("password: |\n"),
 		"open objects":    megabyte("secrets: {"),
+		"nested blocks":   nestedBlocks("password: |"),
+		"nested weak":     nestedBlocks("token: |"),
+		"nested secrets":  nestedBlocks("secrets:"),
+		"nested lists":    nestedBlocks("- token:"),
+		"deep columns":    megabyte(strings.Repeat(" ", 65) + "token: |\n"),
+		"spaces":          megabyte("password:" + strings.Repeat(" ", 4000) + "\n"),
+		"one key":         "a_" + megabyte("a") + "password=" + fakeWord,
+		"blank lines":     megabyte("token:\n\n\n\n"),
+		"weak escapes":    megabyte(`token="/token=\"/`),
+		"weak late stop":  megabyte(`token="token=\\\"`) + "(",
+		"setters":         megabyte("secret set a "),
+		"slashes in urls": megabyte("a://b:c/"),
+		"references":      "password: |\n" + megabyte("  password: |\n  ${X}\n"),
 		"yaml maps":       megabyte("secrets:\n  a: b\n"),
 		"nested segments": megabyte(`{"a":{"b":1}} `),
 	}
@@ -336,7 +368,7 @@ func TestRedactTextStaysLinearOnHostileInput(t *testing.T) {
 	for name, text := range adversarialTexts() {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
-			policy.RedactText(text)
+			mustRedact(t, policy, text)
 			if elapsed := time.Since(start); elapsed > ceiling {
 				t.Fatalf("1 MiB took %s", elapsed)
 			}
@@ -350,7 +382,7 @@ func BenchmarkRedactText1MB(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			b.SetBytes(int64(len(text)))
 			for b.Loop() {
-				policy.RedactText(text)
+				mustRedact(b, policy, text)
 			}
 		})
 	}
@@ -358,7 +390,7 @@ func BenchmarkRedactText1MB(b *testing.B) {
 		text := `{"tool_response":` + encodeJSONString(adversarialTexts()["code"]) + `}`
 		b.SetBytes(int64(len(text)))
 		for b.Loop() {
-			policy.RedactText(text)
+			mustRedact(b, policy, text)
 		}
 	})
 }

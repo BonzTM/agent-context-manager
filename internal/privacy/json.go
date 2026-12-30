@@ -54,8 +54,20 @@ func segmentStart(value string, start int) bool {
 	if start > 0 && !strings.ContainsRune(" \t\r\n'(=:`", rune(value[start-1])) {
 		return false
 	}
-	next := strings.TrimLeft(value[start+1:min(len(value), start+64)], " \t\r\n")
+	next := strings.TrimLeft(value[start+1:], " \t\r\n")
 	return next != "" && strings.ContainsRune(`"{[`, rune(next[0]))
+}
+
+// nameBefore returns the name whose value starts at start, or "".
+func nameBefore(value string, start int) string {
+	for start > 0 && (value[start-1] == ' ' || value[start-1] == '\t') {
+		start--
+	}
+	if start == 0 || (value[start-1] != ':' && value[start-1] != '=') {
+		return ""
+	}
+	key, _, _ := keyBefore(value, start-1, 0)
+	return key
 }
 
 // segmentEnd returns the offset after the bracket or quote that closes start,
@@ -115,8 +127,10 @@ type jsonWalker struct {
 	frame jsonFrame
 }
 
-func (r *redactor) json(document string, depth int) string {
-	walker := &jsonWalker{redactor: r, source: document, depth: depth}
+// json redacts a complete document. key is the name in front of it, as in
+// passwords: ["a", "b"], or empty.
+func (r *redactor) json(document, key string, depth int) string {
+	walker := &jsonWalker{redactor: r, source: document, depth: depth, frame: jsonFrame{key: key}}
 	for index := 0; index < len(document); {
 		index = walker.token(index)
 	}
@@ -237,7 +251,7 @@ func (w *jsonWalker) numberToken(start int) int {
 }
 
 func isMemberName(document string, end int) bool {
-	rest := strings.TrimLeft(document[end:min(len(document), end+64)], " \t\r\n")
+	rest := strings.TrimLeft(document[end:], " \t\r\n")
 	return strings.HasPrefix(rest, ":")
 }
 

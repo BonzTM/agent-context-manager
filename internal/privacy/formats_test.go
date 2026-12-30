@@ -60,6 +60,33 @@ func commandCases() []secretCase {
 		{"setx quoted", `setx API_KEY "` + fakeWord + `" /M`, fakeWord, classCredential},
 		{"fish", "set -x GITEA_TOKEN " + fakeWord, fakeWord, classCredential},
 		{"fish global", "set -gx DB_PASSWORD '" + fakeWord + "'", fakeWord, classCredential},
+		{"gh secret", "gh secret set DB_PASSWORD --body " + fakeWord, fakeWord, classCredential},
+		{"gh secret quoted", `gh secret set DB_PASSWORD --env prod --body="` + fakeWord + `"`, fakeWord, classCredential},
+		{"gh secret options first", "gh secret set -R o/r -b '" + fakeWord + "' DEPLOY", fakeWord, classCredential},
+		{"az secret", "az keyvault secret set --vault-name v --name n --value " + fakeWord, fakeWord, classCredential},
+		{"aws secret", "aws secretsmanager create-secret --name n --secret-string " + fakeWord, fakeWord, classCredential},
+		{"aws parameter", "aws ssm put-parameter --name /db/x --type SecureString --value " + fakeWord, fakeWord, classCredential},
+		{"aws configure profile", "aws configure set --profile p aws_secret_access_key " + fakeWord, fakeWord, classCredential},
+		{"aws configure profile last", "aws configure set aws_secret_access_key " + fakeWord + " --profile p", fakeWord, classCredential},
+		{"npm config global", "npm config set -g //registry.test/:_authToken " + fakeWord, fakeWord, classCredential},
+		{"setx machine", "setx /M GITEA_TOKEN " + fakeWord, fakeWord, classCredential},
+		{"fish options", "set -x -g GITEA_TOKEN " + fakeWord, fakeWord, classCredential},
+		{"redis-cli option", "redis-cli --no-auth-warning -a " + fakeWord, fakeWord, classCredential},
+		{"sudo printf", `printf '%s\n' "` + fakeWord + `" | sudo -S id`, fakeWord, classCredential},
+		{"yaml flow list", "a: 1\npasswords: [\"x\", \"" + fakeWord + "\"]\n", fakeWord, classCredential},
+		{"yaml flow map", "secrets: {\"db\": \"" + fakeWord + "\"}\n", fakeWord, classCredential},
+		{"dockerfile env", "ENV DB_PASSWORD " + fakeWord, fakeWord, classCredential},
+		{"plain set", "set DB_PASSWORD " + fakeWord, fakeWord, classCredential},
+		{"kubectl literal", "kubectl create secret generic x --from-literal=foo=" + fakeWord, fakeWord, classCredential},
+		{"yaml tag", "password: !!str " + fakeWord, fakeWord, classCredential},
+		{"yaml anchor", "password: &x " + fakeWord, fakeWord, classCredential},
+		{"yaml tagged block", "password: !custom |\n  " + fakeWord, fakeWord, classCredential},
+		{"triple quotes", "password = \"\"\"\n" + fakeWord + "\n\"\"\"", fakeWord, classCredential},
+		{"unquoted flow list", "secrets: [x, " + fakeWord + "]", fakeWord, classCredential},
+		{"unquoted flow map", "passwords: { prod: x, dev: " + fakeWord + " }", fakeWord, classCredential},
+		{"cdata", "<password><![CDATA[" + fakeWord + "]]></password>", fakeWord, classCredential},
+		{"xml lines", "<password>\n  " + fakeWord + "\n</password>", fakeWord, classCredential},
+		{"xml value first", `<add value="` + fakeWord + `" key="DbPassword"/>`, fakeWord, classCredential},
 		{"csh", "setenv DB_PASSWORD " + fakeWord, fakeWord, classCredential},
 		{"powershell", `$env:DB_PASSWORD = "` + fakeWord + `"`, fakeWord, classCredential},
 		{"powershell method", `[Environment]::SetEnvironmentVariable("DB_PASSWORD", "` + fakeWord + `")`, fakeWord, classCredential},
@@ -97,9 +124,13 @@ func tokenCases() []secretCase {
 	} {
 		cases = append(cases, secretCase{name, prefix + fakeAlnum, fakeAlnum, classAPIToken})
 	}
-	for name, prefix := range map[string]string{"databricks": "da" + "pi", "pulumi": "pu" + "l-", "mailgun": "ke" + "y-", "twilio": "S" + "K"} {
+	for name, prefix := range map[string]string{"databricks": "da" + "pi", "pulumi": "pulumi pu" + "l-"} {
 		cases = append(cases, secretCase{name, prefix + fakeHex, fakeHex, classAPIToken})
 	}
+	cases = append(cases,
+		secretCase{"mailgun", "mailgun ke" + "y-" + fakeHex[:32], fakeHex[:32], classAPIToken},
+		secretCase{"twilio", "Twilio S" + "K" + fakeHex[:32], fakeHex[:32], classAPIToken},
+		secretCase{"square", "EAAA" + fakeAlnum + fakeAlnum[:24], fakeAlnum, classAPIToken})
 	return append(cases, secretCase{"nuget", "oy" + "2" + fakeLower + "abc", fakeLower, classAPIToken})
 }
 
@@ -136,11 +167,30 @@ func TestRedactTextKeepsPluralNamesAndNewFormatsReadable(t *testing.T) {
 		"key-value-store-implementation-notes",
 		"SELECT 'x' AS password_hint;",
 		"2026-12-29T10:11:12.123456:INFO:module:message",
+		"data:image/png;base64,iVBORw0KGgo/" + "EAAA" + fakeAlnum + fakeAlnum + "/" + fakeAlnum,
+		"iVBORw0KGgo" + "EAAA" + fakeAlnum + fakeAlnum + "+" + fakeAlnum,
+		"cache restored from ke" + "y-" + fakeHex[:32],
+		"part S" + "K" + fakeHex[:32] + " is in stock",
+		`const tokens = { primary: "#1a2b3c4d", gap: "0.875rem", accent: "blue-500", text2: "gray-900-dark", w: "100%" }`,
+		`{"tokens":{"color":{"bg":"#11223344"},"space":{"md":"1.125rem"}}}`,
+		"gh secret set DB_PASSWORD --body $DB_PASSWORD",
+		"gh secret set DB_PASSWORD < secret.txt",
+		"gh secret list --env prod",
+		"the secret set by the admin was rotated",
+		"mongosh -p --host db.test",
+		"--- PASS: TestFoo1234 (0.00s)",
+		"unexpected token: Bar12345678",
+		"parse error near token: Identifier123",
+		`class="sk-circle-fade-dot-container-large"`,
+		"sk-learn-is-a-python-package-for-ml and glc_context_initialization_failed_error",
+		"idempotency_key: 0b1c2d3e-1111-2222",
+		"set password requirements for all users",
+		"const TOKENS = [a, b, c]; let tokens = [first, second]",
 		`<svg d="M10 10L20 20" x="1"/>`,
 	} {
 		t.Run(text, func(t *testing.T) {
 			for _, form := range []string{text, escapeJSON(t, text)} {
-				if redacted, counts := policy.RedactText(form); redacted != form {
+				if redacted, counts := mustRedact(t, policy, form); redacted != form {
 					t.Fatalf("over-redacted %v:\n in: %s\nout: %s", counts, form, redacted)
 				}
 			}
@@ -152,11 +202,11 @@ func TestBlockScalarRedactionKeepsTheStructure(t *testing.T) {
 	policy := defaultPolicy(t)
 	in := "db:\n  password: |\n    one\n\n    two\n  port: 1\n"
 	want := "db:\n  password: |\n    [REDACTED:credential]\n  port: 1\n"
-	if got, _ := policy.RedactText(in); got != want {
+	if got, _ := mustRedact(t, policy, in); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	document := `{"yaml":` + encodeJSONString(in) + `,"n":1}`
-	got, _ := policy.RedactText(document)
+	got, _ := mustRedact(t, policy, document)
 	var decoded struct{ YAML string }
 	if err := json.Unmarshal([]byte(got), &decoded); err != nil || decoded.YAML != want {
 		t.Fatalf("got %q, %v", decoded.YAML, err)

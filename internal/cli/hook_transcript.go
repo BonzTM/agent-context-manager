@@ -56,21 +56,22 @@ func (a *app) ingestHook(ctx context.Context, sq *store.SQLite, capture agents.H
 	if request.Cursor == nil && len(request.Messages) == 0 {
 		return "", caughtUp, nil
 	}
-	conversationID, err = ingestGuarded(ctx, service, request)
+	conversationID, err = a.ingestGuarded(ctx, service, capture.Agent, request)
 	if _, panicked := errors.AsType[panicError](err); panicked && request.Cursor != nil && len(capture.Messages) > 0 {
 		// The cursor stays, so the transcript is read again. The hook's own message
 		// must not wait for that: the host sends it only once.
 		a.recordTranscriptPanic(capture, err)
 		request.Messages, request.OriginHints, request.Cursor = capture.Messages, nil, nil
-		conversationID, err = ingestGuarded(ctx, service, request)
+		conversationID, err = a.ingestGuarded(ctx, service, capture.Agent, request)
 	}
 	return conversationID, caughtUp, err
 }
 
-func ingestGuarded(ctx context.Context, service *core.Service, request core.IngestRequest) (conversationID string, err error) {
+func (a *app) ingestGuarded(ctx context.Context, service *core.Service, agent core.Agent, request core.IngestRequest) (conversationID string, err error) {
 	err = guard(func() error {
 		result, iErr := service.Ingest(ctx, request)
 		conversationID = result.ConversationID
+		a.recordFailedRedaction(agent, "capture", result.Failed)
 		return iErr
 	})
 	return conversationID, err
@@ -97,12 +98,14 @@ func (a *app) catchUpTranscript(ctx context.Context, sq *store.SQLite, service *
 		if rErr != nil || !batch.More {
 			return batch, rErr
 		}
-		if _, iErr := service.Ingest(ctx, core.IngestRequest{
+		result, iErr := service.Ingest(ctx, core.IngestRequest{
 			Agent: capture.Agent, SessionID: capture.SessionID,
 			Messages: batch.Messages, OriginHints: batch.Hints, Cursor: &batch.Cursor,
-		}); iErr != nil {
+		})
+		if iErr != nil {
 			return agents.TranscriptBatch{}, iErr
 		}
+		a.recordFailedRedaction(capture.Agent, "transcript", result.Failed)
 		cursor = batch.Cursor
 		if a.clock.Now().Sub(start) >= maxCatchUpTime {
 			return batch, nil

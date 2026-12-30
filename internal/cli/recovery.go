@@ -111,13 +111,14 @@ func (a *app) completeCompaction(ctx context.Context, sq *store.SQLite, capture 
 // permittedSummary applies the capture policy to the host's summary, which can
 // repeat anything from the conversation. An excluded summary becomes empty.
 func (a *app) permittedSummary(capture agents.HookCapture) (string, error) {
-	request, _, err := a.policy.Apply(core.IngestRequest{
+	request, decision, err := a.policy.Apply(core.IngestRequest{
 		Agent: capture.Agent, SessionID: capture.SessionID,
 		Messages: []core.IngestMessage{{Role: core.RoleAssistant, Content: capture.CompactSummary}},
 	})
 	if err != nil {
 		return "", fmt.Errorf("apply privacy policy to host summary: %w", err)
 	}
+	a.recordFailedRedaction(capture.Agent, agents.EventPostCompact, decision.MessagesFailed)
 	if len(request.Messages) == 0 {
 		return "", nil
 	}

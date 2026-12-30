@@ -7,9 +7,9 @@ import (
 
 const (
 	// maxWeakScan bounds the search for the end of a quoted value that will
-	// probably be kept, because its text is scanned again.
+	// probably be kept, because its text is scanned again. A longer value without
+	// white space is taken as a secret, so its text is not.
 	maxWeakScan = 1024
-	maxSpaces   = 64
 )
 
 // assignment is one name, separator and value in plain or escaped text.
@@ -29,6 +29,7 @@ type assignment struct {
 // cost is linear, and it accepts quotes escaped at any depth.
 func (r *redactor) assignments(value string) string {
 	output := splicer{source: value}
+	collections := r.enabled(classCredential) // another class never needs their ends
 	var within region
 	for index := 0; index < len(value); {
 		offset := strings.IndexAny(value[index:], ":=")
@@ -41,20 +42,26 @@ func (r *redactor) assignments(value string) string {
 		if at >= within.end {
 			within = region{}
 		}
-		if found.key != "" && within.kind == keyNone {
+		if collections && found.key != "" && within.kind == keyNone {
 			within = r.openRegion(value, found.key, found.keyStart, next)
 		}
 		if found.kind == keyNone {
 			index = max(index, r.inheritedAssignment(&output, found, within, next))
 			continue
 		}
-		if found.blockScalar(value, found.keyStart, next) {
+		if collections && found.blockScalar(value, found.keyStart, next) {
 			if r.replaceValue(&output, found) {
 				index = found.end
 			}
 			continue
 		}
-		index = max(index, r.listItems(&output, found, found.keyStart, next))
+		if collections {
+			index = max(index, r.listItems(&output, found, found.keyStart, next))
+		}
+		if r.flowList(&output, found) {
+			index = max(index, output.last)
+			continue
+		}
 		for ok := true; ok; found, ok = nextListItem(value, found) {
 			if r.replaceValue(&output, found) {
 				index = max(found.end, next)
@@ -83,6 +90,36 @@ func (r *redactor) inheritedAssignment(output *splicer, found assignment, within
 	}
 	output.replace(found.start, found.end, redacted)
 	return found.end
+}
+
+// flowList redacts the unquoted items of a YAML list on one line: [a, b].
+func (r *redactor) flowList(output *splicer, found assignment) bool {
+	value := output.source
+	if found.form.quoted || found.start >= len(value) || value[found.start] != '[' || pluralWords[lastWord(found.key)] == "" {
+		return false
+	}
+	length := strings.IndexAny(value[found.start:], "]\"'\\(){}\n")
+	if length < 0 || value[found.start+length] != ']' {
+		return false
+	}
+	for start := found.start + 1; start < found.start+length; {
+		end := start + strings.IndexAny(value[start:], ",]")
+		item := assignment{key: found.key, kind: found.kind, form: valueForm{env: true}, start: skipSpaces(value, start)}
+		item.end = item.start + len(strings.TrimRight(value[item.start:max(item.start, end)], " "))
+		if item.end > item.start && notNumeric(value[item.start:item.end]) {
+			r.replaceValue(output, item)
+		}
+		start = end + 1
+	}
+	return true
+}
+
+func lastWord(name string) string {
+	words := splitWords(keySuffix(name))
+	if len(words) == 0 {
+		return ""
+	}
+	return words[len(words)-1]
 }
 
 // nextListItem returns the quoted element after found in "name": ["a", "b"].
@@ -124,7 +161,8 @@ func parseAssignment(value string, at, floor int) (found assignment, next int) {
 	}
 	found.key, found.keyQuote, found.keyStart = keyBefore(value, at, floor)
 	found.kind = classifyKey(found.key)
-	if found.kind == keyNone {
+	if found.kind == keyNone || isReportWord(value, found, at) {
+		found.kind = keyNone
 		return found, after
 	}
 	tight := at > 0 && value[at-1] != ' ' && after < len(value) && value[after] != ' '
@@ -133,6 +171,16 @@ func parseAssignment(value string, at, floor int) (found assignment, next int) {
 	found.form.code = declared && !upper
 	found.locateValue(value, after)
 	return found, after
+}
+
+// isReportWord recognizes tool output that only looks like an assignment: PASS:
+// TestName of go test, and unexpected token: name of a parser.
+func isReportWord(value string, found assignment, at int) bool {
+	if value[at] != ':' {
+		return false
+	}
+	before := strings.TrimRight(value[max(0, found.keyStart-16):found.keyStart], " ")
+	return found.key == "PASS" || (found.key == "token" && (strings.HasSuffix(before, "unexpected") || strings.HasSuffix(before, "near") || strings.HasSuffix(before, "invalid")))
 }
 
 // separator classifies the operator at offset at. Comparisons, scopes and
@@ -165,8 +213,23 @@ func separator(value string, at int) (after int, declared, ok bool) {
 	return after, false, true
 }
 
+// skipTags skips YAML tags and anchors in front of a value: !!str, !vault, &name.
+func skipTags(value string, index int) int {
+	for index < len(value) && (value[index] == '!' || value[index] == '&') {
+		end := index + 1
+		for end < len(value) && (isKeyByte(value[end]) || value[end] == '!' || value[end] == '/') {
+			end++
+		}
+		if end == index+1 || end >= len(value) || value[end] != ' ' {
+			return index
+		}
+		index = skipSpaces(value, end)
+	}
+	return index
+}
+
 func skipSpaces(value string, index int) int {
-	for limit := index + maxSpaces; index < len(value) && index < limit && (value[index] == ' ' || value[index] == '\t'); {
+	for index < len(value) && (value[index] == ' ' || value[index] == '\t') {
 		index++
 	}
 	return index
@@ -180,7 +243,7 @@ func isKeyByte(c byte) bool {
 // floor, and the quote around it.
 func keyBefore(value string, at, floor int) (key, quote string, start int) {
 	end := at
-	for limit := at - maxSpaces; end > floor && end > limit && (value[end-1] == ' ' || value[end-1] == '\t'); {
+	for end > floor && (value[end-1] == ' ' || value[end-1] == '\t') {
 		end--
 	}
 	if end > floor && value[end-1] == ']' { // environ["DB_PASSWORD"] = ...
@@ -195,7 +258,7 @@ func keyBefore(value string, at, floor int) (key, quote string, start int) {
 		quote = value[end:quoteEnd]
 	}
 	start = end
-	for start > floor && end-start <= maxKeyLength && isKeyByte(value[start-1]) {
+	for start > floor && isKeyByte(value[start-1]) {
 		start--
 	}
 	key = trimEscapeLetter(value, start, end)
@@ -221,7 +284,7 @@ func trimEscapeLetter(value string, start, end int) string {
 
 // locateValue finds the value that starts at or after offset after.
 func (found *assignment) locateValue(value string, after int) {
-	found.start = skipSpaces(value, after)
+	found.start = skipTags(value, skipSpaces(value, after))
 	if found.start < len(value) && value[found.start] == '[' {
 		inside := skipSpaces(value, found.start+1)
 		if _, _, found.list = openingQuote(value, inside); found.list {
@@ -231,12 +294,17 @@ func (found *assignment) locateValue(value string, after int) {
 	run, quote, quoted := openingQuote(value, found.start)
 	if quoted {
 		found.form.quoted = true
-		found.start += run + 1
-		limit := len(value)
-		if found.kind == keyWeak {
-			limit = min(limit, found.start+maxWeakScan)
+		if fence := strings.Repeat(value[found.start:found.start+run+1], 3); strings.HasPrefix(value[found.start:], fence) {
+			found.start += len(fence)
+			found.end = lineEnd(value, found.start, fence)
+			return
 		}
-		found.end = quotedEnd(value[:limit], found.start, quote, run)
+		found.start += run + 1
+		if found.kind == keyWeak {
+			found.end = weakQuotedEnd(value, found.start, quote, run)
+		} else {
+			found.end = quotedEnd(value, found.start, quote, run)
+		}
 		return
 	}
 	switch {
@@ -279,6 +347,25 @@ func quotedEnd(value string, start int, quote byte, run int) int {
 		backslashes = 0
 	}
 	return len(value) - min(backslashes, len(value)-start)
+}
+
+// weakQuotedEnd is quotedEnd for a value that must look random. It stops at a
+// character that such a value cannot have, unless that is close enough to read the
+// whole value and reject it.
+func weakQuotedEnd(value string, start int, quote byte, run int) int {
+	window := value[start:min(len(value), start+maxWeakScan)]
+	end := start + quotedEnd(window, 0, quote, run)
+	if _, closing, closed := openingQuote(value, end); closed && closing == quote {
+		return end
+	}
+	if len(window) == maxWeakScan && !strings.ContainsAny(window, notRandom) {
+		rest := value[start:]
+		if stop := strings.IndexAny(rest, notRandom); stop >= 0 {
+			rest = rest[:stop]
+		}
+		return start + quotedEnd(rest, 0, quote, run)
+	}
+	return end
 }
 
 // wordEnd returns the end of an unquoted value: white space, a quote, or an
@@ -359,7 +446,7 @@ func (r *redactor) flagValues(value string) string {
 		}
 		start := index + offset
 		end := start + 2
-		for end < len(value) && end-start <= maxKeyLength && isKeyByte(value[end]) {
+		for end < len(value) && isKeyByte(value[end]) {
 			end++
 		}
 		index = end
@@ -417,7 +504,7 @@ func (r *redactor) namedValues(value string) string {
 	if !containsAny(value, []string{"value", "VALUE", "Value"}) {
 		return value
 	}
-	return r.namedPairs(r.namedPairs(value, r.detectors.named), r.detectors.attributes)
+	return r.valueFirst(r.namedPairs(r.namedPairs(value, r.detectors.named), r.detectors.attributes))
 }
 
 func (r *redactor) namedPairs(value string, expression *regexp.Regexp) string {
@@ -431,6 +518,18 @@ func (r *redactor) namedPairs(value string, expression *regexp.Regexp) string {
 		found.locateValue(value, match[1])
 		if found.end > found.start {
 			r.replaceValue(&output, found)
+		}
+	}
+	return output.result()
+}
+
+// valueFirst redacts <add value="..." key="DbPassword"/>.
+func (r *redactor) valueFirst(value string) string {
+	output := splicer{source: value}
+	for _, match := range r.detectors.valueFirst.FindAllStringSubmatchIndex(value, -1) {
+		key := value[match[4]:match[5]]
+		if kind := classifyKey(key); kind != keyNone {
+			r.replaceValue(&output, assignment{key: key, kind: kind, form: valueForm{quoted: true}, start: match[2], end: match[3]})
 		}
 	}
 	return output.result()
