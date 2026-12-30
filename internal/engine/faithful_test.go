@@ -55,7 +55,7 @@ func TestDirectiveAndQuestionSurviveFiveCompactionRounds(t *testing.T) {
 		}
 		condensed += res.Condensed
 		window := assembledText(t, comp, conv.ID)
-		if !strings.Contains(window, "- user directive: "+directive) {
+		if !strings.Contains(window, "- user: Look at the store. "+directive) {
 			t.Fatalf("round %d lost the directive:\n%s", round, window)
 		}
 		if !strings.Contains(window, "- assistant question: "+question) {
@@ -372,7 +372,7 @@ func TestAutomationNeverBecomesAUserRuleInTheWindow(t *testing.T) {
 		t.Fatalf("archive: %v", err)
 	}
 	window := assembledText(t, comp, conv.ID)
-	if !strings.Contains(window, "- user directive: "+human) {
+	if !strings.Contains(window, "- user: "+human) {
 		t.Errorf("human directive missing:\n%s", window)
 	}
 	if strings.Contains(window, robot) || strings.Contains(window, "Should I continue?") {

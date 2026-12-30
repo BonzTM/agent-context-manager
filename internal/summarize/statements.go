@@ -15,9 +15,9 @@ import (
 type statementKind int
 
 const (
-	kindDirective   statementKind = iota // explicit user rule
+	kindDirective   statementKind = iota // explicit user rule, or a user message kept whole
 	kindQuestion                         // question, whoever asked it
-	kindInstruction                      // softer user preference
+	kindInstruction                      // softer user preference, or a whole message without a known rule word
 	kindOpen                             // unresolved or hedged statement
 	kindError                            // error line in tool output
 	kindDecision                         // stated decision or constraint
@@ -41,6 +41,10 @@ type statement struct {
 	items  []string // items of that list
 	atomic bool     // must not be cut
 	asks   bool     // ends with a question
+	// guarded marks a whole message that must not be taken apart.
+	guarded bool
+	rule    bool // holds an English rule, limit, or retraction
+	spoken  bool // from the user role and not automated
 }
 
 const (
@@ -92,6 +96,7 @@ func readStatements(source core.SummarySource) []statement {
 	}
 	for i := range out {
 		out[i].agent = source.AgentID
+		out[i].spoken = source.Role == core.RoleUser && !source.Automated()
 	}
 	return out
 }
@@ -132,7 +137,11 @@ func automationLine(content string) string {
 }
 
 func spokenStatements(source core.SummarySource) []statement {
-	units := groupPieces(splitPieces(source.Content))
+	pieces := splitPieces(source.Content)
+	if whole, ok := describeGuarded(source.Role, source.Content, pieces); ok {
+		return []statement{whole}
+	}
+	units := groupPieces(pieces)
 	out := make([]statement, len(units))
 	for i := range units {
 		out[i] = describeUnit(source.Role, &units[i])
@@ -177,7 +186,7 @@ func combine(role core.Role, parts []statement) statement {
 	case doubt.kind == kindQuestion && best.kind == kindDirective:
 		best.label += ", question"
 	}
-	return statement{kind: best.kind, label: best.label}
+	return statement{kind: best.kind, label: best.label, rule: best.kind == kindDirective}
 }
 
 func plainKind(role core.Role) statementKind {

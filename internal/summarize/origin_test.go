@@ -32,8 +32,8 @@ func TestAutomationIsLabeledAndCompressed(t *testing.T) {
 
 func TestOtherOriginsKeepTheirDirectives(t *testing.T) {
 	for _, origin := range []core.Origin{core.OriginHuman, core.OriginUnknown, ""} {
-		out := summarizeText(t, 200, core.SummarySource{Role: core.RoleUser, Origin: origin, Content: "Never skip the tests. May I merge now?"})
-		if !strings.Contains(out, "- user directive: Never skip the tests.") || !strings.Contains(out, "- user question: May I merge now?") {
+		out := summarizeText(t, 200, core.SummarySource{Role: core.RoleUser, Origin: origin, Content: "Always run the tests. May I merge now?"})
+		if !strings.Contains(out, "- user directive: Always run the tests.") || !strings.Contains(out, "- user question: May I merge now?") {
 			t.Errorf("origin %q: %s", origin, out)
 		}
 	}

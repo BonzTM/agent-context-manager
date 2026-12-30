@@ -39,21 +39,27 @@ func TestDependentTextIsNeverSevered(t *testing.T) {
 		"prohibiting heading":          {"## Never do\n\nDelete the database.\n\n- force-push\n\n## Other\n\nWrite tests.", "Never do", "force-push"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out := summarizeText(t, 600, userText(test.content))
-			for line := range strings.SplitSeq(out, "\n") {
-				if strings.Contains(line, test.first) && strings.Contains(line, test.dependent) {
-					return
-				}
+			for _, role := range []core.Role{core.RoleUser, core.RoleAssistant} {
+				assertOneStatement(t, summarizeText(t, 600, core.SummarySource{Role: role, Content: test.content}), test.first, test.dependent)
 			}
-			t.Fatalf("%q and %q are not in one statement:\n%s", test.first, test.dependent, out)
 		})
 	}
 }
 
+func assertOneStatement(t *testing.T, summary, first, dependent string) {
+	t.Helper()
+	for line := range strings.SplitSeq(summary, "\n") {
+		if strings.Contains(line, first) && strings.Contains(line, dependent) {
+			return
+		}
+	}
+	t.Errorf("%q and %q are not in one statement:\n%s", first, dependent, summary)
+}
+
 func TestIndependentStatementsStaySeparate(t *testing.T) {
-	out := summarizeText(t, 600, userText("Never push to main. Fix the parser.\nAdd a test\nUpdate the docs.\n\n- Use tabs\n- Never log tokens"))
+	out := summarizeText(t, 600, userText("Always push to a branch. Fix the parser.\nAdd a test\nUpdate the docs."), userText("- Use tabs\n- You must run the tests"))
 	for _, want := range []string{
-		"- user directive: Never push to main.\n", "- user: Fix the parser.\n", "- user: Add a test\n", "- user instruction: - Use tabs\n", "- user directive: - Never log tokens\n",
+		"- user directive: Always push to a branch.\n", "- user: Fix the parser.\n", "- user: Add a test\n", "- user instruction: - Use tabs\n", "- user directive: - You must run the tests\n",
 	} {
 		if !strings.Contains(out+"\n", want) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
@@ -64,7 +70,7 @@ func TestIndependentStatementsStaySeparate(t *testing.T) {
 func TestShortAnswerKeepsItsQuestion(t *testing.T) {
 	question := core.SummarySource{Role: core.RoleAssistant, Content: "I found two copies. Shall I delete the staging database?"}
 	out := summarizeText(t, 400, question, core.SummarySource{Role: core.RoleTool, Content: "ls"}, userText("No, never do that. Fix the test."))
-	want := "- user directive: No, never do that. [in reply to assistant question: Shall I delete the staging database?]"
+	want := "- user: No, never do that. Fix the test. [in reply to assistant question: Shall I delete the staging database?]"
 	if !strings.Contains(out, want) || strings.Count(out, "Shall I delete") != 1 {
 		t.Fatalf("answer lost its question:\n%s", out)
 	}
@@ -83,7 +89,7 @@ func TestOversizedListIsCutWithAMarkerAtItsLeadIn(t *testing.T) {
 	for _, target := range []int{20, 200, 600} {
 		out := summarizeText(t, target, userText(list.String()))
 		for line := range strings.SplitSeq(out, "\n") {
-			if strings.Contains(line, "delete the") && !strings.HasPrefix(line, "- user directive [cut: ") {
+			if strings.Contains(line, "delete the") && !strings.HasPrefix(line, "- user [cut: ") {
 				t.Errorf("target %d: list text without a marker at its lead-in: %q", target, line)
 			}
 			if strings.Contains(line, "delete the") && !strings.Contains(line, "Do not do any") {
@@ -92,8 +98,12 @@ func TestOversizedListIsCutWithAMarkerAtItsLeadIn(t *testing.T) {
 		}
 	}
 	trailing := strings.TrimPrefix(list.String(), "Do not do any of the following:\n") + "\nNone of these are allowed."
-	if out := summarizeText(t, 300, userText(trailing)); strings.Contains(out, "delete the") || !strings.Contains(out, "[elided: 1 ") {
-		t.Errorf("a list whose prohibition follows it must be dropped whole and counted:\n%s", out)
+	if out := summarizeText(t, 300, userText(trailing)); !strings.Contains(out, "- user [cut: ") || !strings.Contains(out, "None of these are allowed.") {
+		t.Errorf("the prohibition at the end of a cut message is missing:\n%s", out)
+	}
+	assistant := summarizeText(t, 300, core.SummarySource{Role: core.RoleAssistant, Content: trailing})
+	if strings.Contains(assistant, "delete the") || !strings.Contains(assistant, "[elided: 1 ") {
+		t.Errorf("an assistant list whose prohibition follows it must be dropped whole and counted:\n%s", assistant)
 	}
 }
 
@@ -106,7 +116,7 @@ func TestModelSummaryGetsTheWholeRestoredList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("summarize: %v", err)
 	}
-	if !strings.Contains(out.Text, "- user directive: Do not do any of the following: - delete the staging database - force-push to main") {
+	if !strings.Contains(out.Text, "- user: Do not do any of the following: - delete the staging database - force-push to main") {
 		t.Fatalf("restored rule is severed: %q", out.Text)
 	}
 }
