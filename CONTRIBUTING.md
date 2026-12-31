@@ -35,7 +35,8 @@ Makefile runs them.
 3. Add a test that fails without the change.
 4. Add a line to the `Unreleased` section of `CHANGELOG.md` if a user can see
    the change.
-5. Run `make verify`.
+5. Run `make verify`. For a change of behavior, also run `make verify-runtime`,
+   which drives the built binary with real hook payloads.
 6. Open a pull request. Its title is a
    [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) subject.
 
@@ -95,7 +96,9 @@ Add a new numbered ADR when making a decision with lasting architectural impact.
 
 ## Release
 
-A maintainer releases a commit of `main` with a green CI run.
+A maintainer releases a commit of `main` with a green CI run. That run includes
+`make verify-runtime`. The `proof` check runs only on pull requests, so it is no
+part of the release gate.
 
 1. Move the `Unreleased` section of `CHANGELOG.md` under the new version.
 2. Publish a GitHub release with the tag `X.Y.Z`.

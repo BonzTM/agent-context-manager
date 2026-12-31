@@ -1,0 +1,29 @@
+# Checks the proof section of a pull request. A new edit of the description runs it again.
+# Contract: https://github.com/BonzTM/coding-handbook/blob/main/platform/process/agent-verification.md
+# Destination: .github/workflows/proof.yml
+name: proof
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    # A bot cannot read the handbook. Its pull requests follow the dependency rules.
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-proof.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
