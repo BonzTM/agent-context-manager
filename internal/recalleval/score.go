@@ -200,7 +200,7 @@ func (window *epoch) remember(text []string, items []unit) {
 }
 
 func (scorer *traceScorer) prompt(moment Moment, delivery Delivery) PromptScore {
-	recall := words(delivery.Recall)
+	recall := deliveredWords(delivery.Recall)
 	window := scorer.epoch(moment.Epoch)
 	live := liveSet(moment.Live)
 	score := PromptScore{Chars: delivery.chars(), MaxChars: delivery.chars()}
@@ -216,7 +216,7 @@ func (scorer *traceScorer) prompt(moment Moment, delivery Delivery) PromptScore 
 			score.Repeats++
 		}
 	}
-	window.remember(words(firstRunes(delivery.Recall, scorer.budget)+"\n"+delivery.Window), units)
+	window.remember(deliveredWords(firstRunes(delivery.Recall, scorer.budget)+"\n"+delivery.Window), units)
 	if moment.Probe != nil {
 		scorer.label(&score, *moment.Probe, units, recall, window.text)
 	}
@@ -282,7 +282,7 @@ func (scorer *traceScorer) count(text, facts []string) int {
 }
 
 func (scorer *traceScorer) recovery(score *RecoveryScore, moment Moment, delivery Delivery) {
-	text := words(delivery.text())
+	text := deliveredWords(delivery.text())
 	live := liveSet(moment.Live)
 	score.Compactions++
 	score.Chars += delivery.chars()

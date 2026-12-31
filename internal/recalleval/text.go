@@ -24,6 +24,17 @@ func words(text string) []string {
 	})
 }
 
+// itemDate matches the date in the header of a recalled item. acm writes it, so it
+// is no text of a message.
+var itemDate = regexp.MustCompile(`(\[acm (?:describe|expand) [^\]\n]*), \d{4}-\d{2}-\d{2}\]`)
+
+// deliveredWords returns the words of injected text without the dates that acm
+// adds. With them, the result depends on the day: on the 31st, the date and the
+// start of an item could match a message that contains the number 31.
+func deliveredWords(text string) []string {
+	return words(itemDate.ReplaceAllString(text, "$1]"))
+}
+
 func containsRun(text, run []string) bool {
 	for start := 0; len(run) > 0 && start+len(run) <= len(text); start++ {
 		if slices.Equal(text[start:start+len(run)], run) {
