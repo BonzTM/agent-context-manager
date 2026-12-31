@@ -13,6 +13,11 @@ set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 evidence="${EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/acm-evidence.XXXXXX")}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/acm-verify.XXXXXX")"
+# Without this check, an empty path would point below the root folder.
+if [ -z "$evidence" ] || [ ! -d "$work" ]; then
+  echo "verify-runtime: cannot create a temporary folder" >&2
+  exit 2
+fi
 trap 'rm -rf -- "$work"' EXIT
 failed=0
 

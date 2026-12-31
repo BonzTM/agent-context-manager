@@ -96,7 +96,9 @@ Add a new numbered ADR when making a decision with lasting architectural impact.
 
 ## Release
 
-A maintainer releases a commit of `main` with a green CI run.
+A maintainer releases a commit of `main` with a green CI run. That run includes
+`make verify-runtime`. The `proof` check runs only on pull requests, so it is no
+part of the release gate.
 
 1. Move the `Unreleased` section of `CHANGELOG.md` under the new version.
 2. Publish a GitHub release with the tag `X.Y.Z`.
