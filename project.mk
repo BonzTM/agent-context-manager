@@ -16,3 +16,7 @@ $(addprefix cross-,$(CROSS_TARGETS)): cross-%:
 .PHONY: recall-eval
 recall-eval: ## Grade automatic recall; see docs/recall-evaluation.md.
 	go test ./internal/recalleval -run '^TestRecallEvaluation$$' -count=1 -v -args $(RECALL_ARGS)
+
+.PHONY: verify-runtime
+verify-runtime: ## Drive a built acm with real hook payloads; EVIDENCE_DIR keeps the output.
+	scripts/verify-runtime.sh

@@ -32,6 +32,7 @@ jobs:
         with:
           bun-version: 1.5.0 # replays the OpenCode plugin
       - run: make verify
+      - run: make verify-runtime # drives the built binary, not the packages
 
   # Vets and compiles acm for every other release platform, so that a break
   # shows in the pull request and not in the release.
