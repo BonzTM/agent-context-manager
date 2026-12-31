@@ -63,6 +63,20 @@ func TestScoreFindsAFactInEveryFormat(t *testing.T) {
 	}
 }
 
+// The live message holds the day and the start of the old one, so only the date of
+// the header makes the item look like the live message.
+func TestScoreIgnoresTheDateOfAnItem(t *testing.T) {
+	need := recalleval.Probe{Category: "earlier_session", Need: []string{"old"}}
+	for _, header := range []string{"[acm describe msg_1; user, 2026-12-31]", "[acm expand sum_1; summary, 2026-12-31]", "[acm describe msg_1; user, 2026-12-30]"} {
+		trace := sample(need, "- "+header+" "+oldRule)
+		trace.Messages[2].Text = "On day 31 the depot opens at noon."
+		got := scoreOf(t, trace)
+		if got.LiveDuplicates != 0 || got.Items != 1 || got.FactsFound != 1 {
+			t.Errorf("%s: %+v", header, got)
+		}
+	}
+}
+
 func TestScoreCountsEachDefect(t *testing.T) {
 	need := recalleval.Probe{Category: "earlier_session", Need: []string{"old"}, Forbid: []string{"other"}}
 	nothing := recalleval.Probe{Category: "no_need"}
